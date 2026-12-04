@@ -1,0 +1,31 @@
+[project]
+name = "wafer-fab-demo"
+version = "0.1.0"
+description = "晶圓廠 EAP 與良率分析展示：晶圓圖缺陷分類（WM-811K）"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pandas (>=3.1.2,<4.0.0)",
+    "numpy (>=2.5.5,<3.0.0)",
+    "matplotlib (>=3.11.2,<4.0.0)",
+    "streamlit (>=1.68.0,<2.0.0)",
+    "pillow (>=13.0.0,<14.0.0)",
+    "torch (>=2.11.0,<3.0.0)",
+    "scikit-learn (>=1.9.1,<2.0.0)",
+]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.poetry]
+package-mode = false
+
+# PyTorch 的 GPU 版（CUDA 12.8）要從 PyTorch 自己的套件庫下載
+[[tool.poetry.source]]
+name = "pytorch"
+url = "https://download.pytorch.org/whl/cu128"
+priority = "explicit"
+
+[tool.poetry.dependencies]
+torch = {source = "pytorch"}

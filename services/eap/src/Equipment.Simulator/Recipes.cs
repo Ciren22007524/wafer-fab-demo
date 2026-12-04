@@ -1,0 +1,14 @@
+namespace Equipment.Simulator;
+
+/// <summary>機台上保存的展示配方（PPID → 內容）。內容為自訂的展示參數，不代表任何真實蝕刻製程。</summary>
+public static class Recipes
+{
+    public static Dictionary<string, string> Defaults() => new()
+    {
+        ["ET-DEMO-A"] = """{"ppid":"ET-DEMO-A","step":"main-etch","rfPowerW":800,"pressureMtorr":30,"gas":{"CF4Sccm":50,"O2Sccm":5},"chuckTempC":60,"note":"demo only"}""",
+        ["ET-DEMO-B"] = """{"ppid":"ET-DEMO-B","step":"over-etch","rfPowerW":600,"pressureMtorr":40,"gas":{"CF4Sccm":40,"O2Sccm":10},"chuckTempC":60,"note":"demo only"}""",
+    };
+
+    /// <summary>展示故障 recipe-tamper：在機台上直接改動配方內容，用來展示 RMS 擋下開工。</summary>
+    public static string Tampered(string body) => body.Replace("\"rfPowerW\":800", "\"rfPowerW\":950");
+}

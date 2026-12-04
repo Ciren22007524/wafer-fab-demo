@@ -1,0 +1,12 @@
+# EAP：HSMS Active 連線機台、MQTT 發布事件、指令 HTTP :8085（只在 compose 內部網路使用）。
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+COPY . .
+RUN dotnet publish src/Eap.Host -c Release -o /out
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
+WORKDIR /app
+COPY --from=build /out .
+USER app
+EXPOSE 8085
+ENTRYPOINT ["dotnet", "Eap.Host.dll", "--host", "equipment", "--port", "5000", "--mqtt", "mosquitto:1883", "--command-url", "http://0.0.0.0:8085"]

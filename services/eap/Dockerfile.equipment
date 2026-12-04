@@ -1,0 +1,12 @@
+# 模擬機台：HSMS Passive :5000、展示用故障注入 HTTP :8084（只在 compose 內部網路使用）。
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+COPY . .
+RUN dotnet publish src/Equipment.Simulator -c Release -o /out
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
+WORKDIR /app
+COPY --from=build /out .
+USER app
+EXPOSE 5000 8084
+ENTRYPOINT ["dotnet", "Equipment.Simulator.dll", "--port", "5000", "--bind", "0.0.0.0", "--control", "http://0.0.0.0:8084"]

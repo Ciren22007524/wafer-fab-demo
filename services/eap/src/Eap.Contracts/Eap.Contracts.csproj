@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Secs4Net" />
+    <PackageReference Include="Secs4Net.Sml" />
+  </ItemGroup>
+</Project>

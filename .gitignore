@@ -1,0 +1,22 @@
+# Python 虛擬環境與快取
+.venv/
+__pycache__/
+*.pyc
+
+# .NET 建置輸出
+bin/
+obj/
+TestResults/
+
+# 資料集太大（2 GB），不放進 git，下載方式見 data/README.md
+data/*
+!data/README.md
+
+# 程式產生的圖片、訓練資料、模型
+output/
+
+# 編輯器與系統檔
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

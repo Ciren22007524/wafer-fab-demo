@@ -1,0 +1,95 @@
+# wafer-fab-demo
+
+晶圓廠 EAP 與良率分析展示。目標是串起
+**機台 ⇄ SECS/GEM ⇄ EAP → 缺陷檢查／FDC → 良率分析 → MES** 的流程，
+能用公開資料集的部分就用公開資料，其餘用模擬資料並清楚標示。
+
+姊妹專案：[array-line-demo](https://github.com/Ciren22007524/array-line-demo)（TFT Array 產線的 EAP → FDC → MES hold 閉環）。
+
+## 現況
+
+| 路徑 | 內容 | 狀態 |
+| --- | --- | --- |
+| `services/defect-inspection` | 晶圓圖檢視 app、CNN 缺陷形狀分類（WM-811K） | ✅ 已完成入門版 |
+| `services/eap` | 模擬蝕刻機與 EAP：SECS/GEM、E87 載具、E90 晶圓追蹤、E40／E94 工作、Stream 12 晶圓圖 | ✅ 已完成，55 個測試 |
+| `services/fdc` | 感測器資料異常偵測（SECOM、LAM 蝕刻資料） | 規劃中 |
+| `services/analytics` | 缺陷形狀 × 批號 × 機台的良率分析 | 規劃中 |
+| `services/mes` | 25 片一批的批次、過站、hold／release | 規劃中 |
+
+## 技術棧
+
+和機台通訊用 C#，資料分析用 Python，兩邊只透過 MQTT 上的 JSON 事件溝通（契約放在 `contracts/`）。
+
+| 模組 | 語言／框架 | 主要套件 |
+| --- | --- | --- |
+| EAP、模擬機台 | C# / .NET 10 | Secs4Net（SECS/HSMS）、MQTTnet、xUnit |
+| MES | C# / ASP.NET Core | SQLite |
+| 缺陷檢查 | Python 3.12 | PyTorch、scikit-learn、pandas |
+| FDC | Python 3.12 | scikit-learn、paho-mqtt |
+| 良率分析、檢視畫面 | Python 3.12 | pandas、Streamlit |
+| 訊息 | MQTT（Mosquitto） | |
+| 部署 | Docker Compose、GitHub Actions | |
+
+分工原則：EAP 只負責通訊與翻譯（HSMS 連線、E87／E90／E40／E94 狀態機、S12 晶圓圖轉 JSON），
+缺陷判斷、異常判斷、要不要 hold 都在下游的 Python 服務決定。
+
+## 預計架構
+
+```mermaid
+flowchart LR
+  TOOL["模擬機台<br/>蝕刻機／測試機"]
+  EAP["EAP<br/>SECS/GEM · E87 · E90 · E40/E94"]
+  DI["defect-inspection<br/>晶圓圖 CNN 分類"]
+  FDC["FDC<br/>感測器異常偵測"]
+  AN["analytics<br/>良率分析"]
+  MES["MES<br/>批次 · hold / release"]
+
+  TOOL <-- "HSMS" --> EAP
+  EAP -- "S12 晶圓圖（JSON）" --> DI
+  EAP -- "S6F11 感測器事件" --> FDC
+  DI --> AN
+  FDC --> AN
+  AN -- "異常 → hold" --> MES
+```
+
+各模組的公開資料集彼此不是同一批晶圓（例如 SECOM 的感測器資料和 WM-811K 的晶圓圖沒有對應關係），
+所以每個模組各自用公開資料驗證方法，模組之間的串接用模擬資料。
+
+## 快速開始
+
+需要 Python 3.12 與 [Poetry](https://python-poetry.org/)。有 NVIDIA 顯卡時會用 GPU 訓練（PyTorch CUDA 12.8）。
+
+```sh
+poetry install
+```
+
+依照 [data/README.md](data/README.md) 下載 WM-811K，放到 `data/LSWMD.pkl`。
+
+```sh
+# 晶圓檢視 app
+poetry run streamlit run services/defect-inspection/viewer.py
+
+# 訓練缺陷分類模型
+poetry run python services/defect-inspection/prepare_data.py
+poetry run python services/defect-inspection/train.py
+```
+
+細節見 [defect-inspection](services/defect-inspection/README.md)。
+
+EAP 與模擬蝕刻機需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)：
+
+```sh
+cd services/eap
+dotnet test
+```
+
+完整流程（放上 FOUP → 載具驗證 → 開工 → 取回晶圓圖 → CNN 分類）見 [EAP README](services/eap/README.md)，
+事件格式見 [contracts/eap-events.md](contracts/eap-events.md)。
+
+## 資料夾
+
+| 路徑 | 內容 |
+| --- | --- |
+| `data/` | 公開資料集（不放進 git） |
+| `output/` | 程式產生的圖片、訓練資料、模型（不放進 git） |
+| `services/` | 各模組 |
