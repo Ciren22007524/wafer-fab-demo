@@ -13,6 +13,8 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
     /// <summary>正常時 chamber 壓力在 30.4 mTorr 附近（30.0–30.8）；measurement 故障時回報 45 mTorr。</summary>
     public const float NormalPressure = 30.4f;
     public const float FaultPressure = 45.0f;
+    /// <summary>focus-ring 故障影響的 chamber（展示固定為 PM2）。</summary>
+    public const string FocusRingChamber = "PM2";
     /// <summary>drift 故障：每加工一片，壓力多偏 0.1 mTorr（例如 chamber 漏氣慢慢變嚴重）。</summary>
     public const float DriftPerWafer = 0.1f;
     public const string PressureUnit = "mTorr";
@@ -251,6 +253,9 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
                 };
                 // 展示：壓力異常的那片在晶圓圖上留下 Edge-Ring。
                 if (fault == "measurement")
+                    wafers[finished.WaferId].Pattern ??= "Edge-Ring";
+                // 展示：focus ring 磨耗只影響一個 chamber 的晶圓邊緣；chamber 壓力正常，FDC 看不到，只有晶圓圖看得出來。
+                if (fault == "focus-ring" && finished.Chamber == FocusRingChamber)
                     wafers[finished.WaferId].Pattern ??= "Edge-Ring";
                 var data = Substrate(finished.WaferId, finished.Slot, finished.Chamber);
                 data[Dvid.MeasurementValue] = F4(value);

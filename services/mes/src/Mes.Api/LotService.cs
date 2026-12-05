@@ -6,10 +6,13 @@ namespace Mes.Api;
 
 public sealed record CreateLotRequest(string? LotId, string? CarrierId, string[]? WaferIds, int? WaferCount, string? Product, string? RouteId);
 
-/// <summary>FDC 事件（contracts/fdc-events.md）中 MES 用得到的欄位。</summary>
-public sealed record FdcSignal(
-    string FdcEventId, string Kind, string? Action, string? LotId, string? WaferId, string? EquipmentId, string? Chamber,
-    string? Ppid, string? Summary);
+/// <summary>
+/// 下游服務要求 hold 的事件中 MES 用得到的欄位：FDC（contracts/fdc-events.md）與良率監控（contracts/yield-events.md）。
+/// Source 記在履歷與 hold 上（FDC／YIELD），ReasonCode 是 hold 原因；MessageId 是 fdcEventId／yieldEventId，用來去重。
+/// </summary>
+public sealed record HoldSignal(
+    string Source, string ReasonCode, string MessageId, string Kind, string? Action, string? LotId, string? WaferId,
+    string? EquipmentId, string? Chamber, string? Summary);
 
 /// <summary>
 /// MES 的批次邏輯與 SQLite 儲存。每個會改變狀態的操作都在一個交易裡完成：
@@ -21,6 +24,8 @@ public sealed partial class LotService
     public const int FoupSlots = 25;
     public const string DefaultProduct = "DEMO-PRODUCT";
     public const string FdcHoldReason = "FDC_OOC";
+    /// <summary>良率監控：同一個 chamber 連續出現同一種缺陷形狀。</summary>
+    public const string YieldHoldReason = "YIELD_PATTERN";
     /// <summary>已處理的 MQTT 訊息 ID 保留天數，超過就清掉（重送不會隔這麼久）。</summary>
     public static readonly TimeSpan ProcessedRetention = TimeSpan.FromDays(7);
 
@@ -300,10 +305,11 @@ public sealed partial class LotService
     }
 
     /// <summary>
-    /// 套用 FDC 事件（contracts/fdc-events.md）：action 為 HOLD_LOT、且批次沒有未解除的 FDC hold 時建立 hold
-    /// （refId = fdcEventId，冪等）；其他 FDC_ALARM／FDC_WARNING 只記在履歷。
+    /// 套用 FDC 或良率監控的事件：action 為 HOLD_LOT、且批次沒有同一個原因的未解除 hold 時建立 hold
+    /// （refId = 訊息 ID，冪等）；其他事件（WARNING、沒有 action 的 ALARM）只記在履歷。
+    /// 不同原因各自判斷：FDC hold 還在時，良率監控的 hold 照樣建立，工程師要分別處理。
     /// </summary>
-    public bool ApplyFdcEvent(FdcSignal signal)
+    public bool ApplyHoldSignal(HoldSignal signal)
     {
         if (signal.LotId is null)
             return false;
@@ -312,17 +318,17 @@ public sealed partial class LotService
             using var db = Open();
             using var tx = db.BeginTransaction();
             var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", signal.LotId)).FirstOrDefault();
-            if (lot is null || !FirstTime(db, tx, signal.FdcEventId, signal.Kind))
+            if (lot is null || !FirstTime(db, tx, signal.MessageId, signal.Kind))
                 return false;
-            // 同一段異常會連續好幾片 ALARM：已經有未解除的 FDC hold 時只記履歷，不重複 hold；
+            // 同一段異常會連續好幾片 ALARM：已經有同原因的未解除 hold 時只記履歷，不重複 hold；
             // 解除之後再出現 ALARM 就是新的異常，建立新的 hold。
-            var fdcHold = QueryHolds(db, tx, lot.LotId, activeOnly: true).FirstOrDefault(h => h.ReasonCode == FdcHoldReason);
-            if (signal.Action == "HOLD_LOT" && lot.State != LotState.Completed && fdcHold is null)
-                PlaceHold(db, tx, lot.LotId, FdcHoldReason, "FDC", signal.Summary, signal.WaferId, signal.FdcEventId);
-            else if (fdcHold is not null)
-                AddHistory(db, tx, lot, signal.Kind, "FDC", $"{signal.WaferId} {signal.Summary} (already on hold #{fdcHold.HoldId})", signal.FdcEventId);
+            var active = QueryHolds(db, tx, lot.LotId, activeOnly: true).FirstOrDefault(h => h.ReasonCode == signal.ReasonCode);
+            if (signal.Action == "HOLD_LOT" && lot.State != LotState.Completed && active is null)
+                PlaceHold(db, tx, lot.LotId, signal.ReasonCode, signal.Source, signal.Summary, signal.WaferId, signal.MessageId);
+            else if (active is not null)
+                AddHistory(db, tx, lot, signal.Kind, signal.Source, $"{signal.WaferId} {signal.Summary} (already on hold #{active.HoldId})", signal.MessageId);
             else
-                AddHistory(db, tx, lot, signal.Kind, "FDC", $"{signal.WaferId} {signal.Summary}", signal.FdcEventId);
+                AddHistory(db, tx, lot, signal.Kind, signal.Source, $"{signal.WaferId} {signal.Summary}", signal.MessageId);
             tx.Commit();
             Notify();
             return true;

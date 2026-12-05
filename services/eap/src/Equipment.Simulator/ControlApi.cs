@@ -7,7 +7,7 @@ namespace Equipment.Simulator;
 
 /// <summary>
 /// 展示用故障注入介面（真實機台與 EAP 都不會有此介面）。預設只綁 127.0.0.1:8084。
-/// POST /faults {"type":"jam|measurement|disconnect|recipe-tamper|clear","seconds":15}
+/// POST /faults {"type":"jam|measurement|drift|focus-ring|disconnect|recipe-tamper|clear","seconds":15}
 /// POST /carriers {"carrierId":"FOUP-0001","slots":[1,2,3]}：模擬 AMHS 放上 FOUP；DELETE /carriers：取走。
 /// </summary>
 public static class ControlApi
@@ -88,7 +88,7 @@ public static class ControlApi
             var type = request.Type;
             switch (type)
             {
-                case "jam" or "measurement" or "drift":
+                case "jam" or "measurement" or "drift" or "focus-ring":
                     server.Process.Fault = type;
                     break;
                 case "recipe-tamper":
@@ -109,7 +109,7 @@ public static class ControlApi
                     }
                     break;
                 default:
-                    return Results.Json(new { error = "unknown_fault", allowed = new[] { "jam", "measurement", "drift", "disconnect", "recipe-tamper", "clear" } },
+                    return Results.Json(new { error = "unknown_fault", allowed = new[] { "jam", "measurement", "drift", "focus-ring", "disconnect", "recipe-tamper", "clear" } },
                         statusCode: StatusCodes.Status400BadRequest);
             }
             log.Event("equipment.fault", new() { ["type"] = type, ["notice"] = Notice });

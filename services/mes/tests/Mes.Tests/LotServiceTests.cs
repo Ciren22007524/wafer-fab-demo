@@ -20,8 +20,11 @@ public sealed class LotServiceTests : IDisposable
     private bool Eap(string kind, string lotId = "LOT-0001", string? eventId = null) =>
         lots.ApplyEapEvent(eventId ?? $"eap-{++events}", kind, lotId);
 
-    private static FdcSignal Fdc(string id, string? action = "HOLD_LOT", string kind = "FDC_ALARM", string lotId = "LOT-0001") =>
-        new(id, kind, action, lotId, $"{lotId}-02", "ETCH-DEMO-01", "PM1", "ET-DEMO-A", "PM1 chamberPressure 45 mTorr BEYOND_3_SIGMA");
+    private static HoldSignal Fdc(string id, string? action = "HOLD_LOT", string kind = "FDC_ALARM", string lotId = "LOT-0001") =>
+        new("FDC", LotService.FdcHoldReason, id, kind, action, lotId, $"{lotId}-02", "ETCH-DEMO-01", "PM1", "PM1 chamberPressure 45 mTorr BEYOND_3_SIGMA");
+
+    private static HoldSignal Yield(string id, string lotId = "LOT-0001") =>
+        new("YIELD", LotService.YieldHoldReason, id, "YIELD_ALARM", "HOLD_LOT", lotId, $"{lotId}-03", "ETCH-DEMO-01", "PM2", "PM2 Edge-Ring 3/5 wafers");
 
     private Lot Running(string lotId = "LOT-0001")
     {
@@ -100,7 +103,7 @@ public sealed class LotServiceTests : IDisposable
         Create();
         Assert.False(Eap("PROCESS_STARTED", "SIM-AUTO-0001"));
         Assert.False(Eap("MEASUREMENT"));
-        Assert.False(lots.ApplyFdcEvent(Fdc("f1", lotId: "SIM-AUTO-0001")));
+        Assert.False(lots.ApplyHoldSignal(Fdc("f1", lotId: "SIM-AUTO-0001")));
         Assert.Equal(["CREATE"], Actions());
     }
 
@@ -117,7 +120,7 @@ public sealed class LotServiceTests : IDisposable
     public void Fdc_hold_on_running_lot_queues_pause_in_the_same_transaction()
     {
         Running();
-        Assert.True(lots.ApplyFdcEvent(Fdc("fdc-1")));
+        Assert.True(lots.ApplyHoldSignal(Fdc("fdc-1")));
         var hold = Assert.Single(lots.Holds("LOT-0001", activeOnly: true));
         Assert.Equal(("FDC_OOC", "FDC", "LOT-0001-02", "fdc-1", "1100-MAIN-ETCH"), (hold.ReasonCode, hold.Source, hold.WaferId, hold.RefId, hold.Operation));
         Assert.Contains("BEYOND_3_SIGMA", hold.Comment);
@@ -125,8 +128,8 @@ public sealed class LotServiceTests : IDisposable
         Assert.Equal([OutboxCommand.Register, OutboxCommand.Pause], Commands());
 
         // 同一筆 FDC 事件重送：不再套用；同一段異常的下一片 ALARM：只記履歷，不重複 hold、不重複 PAUSE
-        Assert.False(lots.ApplyFdcEvent(Fdc("fdc-1")));
-        Assert.True(lots.ApplyFdcEvent(Fdc("fdc-2")));
+        Assert.False(lots.ApplyHoldSignal(Fdc("fdc-1")));
+        Assert.True(lots.ApplyHoldSignal(Fdc("fdc-2")));
         Assert.Single(lots.Holds("LOT-0001", activeOnly: true));
         Assert.Contains("already on hold #", lots.History("LOT-0001").Last().Detail);
         Assert.Equal([OutboxCommand.Register, OutboxCommand.Pause], Commands());
@@ -136,9 +139,9 @@ public sealed class LotServiceTests : IDisposable
     public void New_fdc_alarm_after_release_holds_again()
     {
         Running();
-        lots.ApplyFdcEvent(Fdc("fdc-1"));
+        lots.ApplyHoldSignal(Fdc("fdc-1"));
         lots.ReleaseHold("LOT-0001", lots.Holds("LOT-0001").Single().HoldId, "alice", "checked");
-        Assert.True(lots.ApplyFdcEvent(Fdc("fdc-9")));
+        Assert.True(lots.ApplyHoldSignal(Fdc("fdc-9")));
         Assert.Equal(["fdc-1", "fdc-9"], lots.Holds("LOT-0001").Select(h => h.RefId));
         Assert.Equal([OutboxCommand.Register, OutboxCommand.Pause, OutboxCommand.Resume, OutboxCommand.Pause], Commands());
     }
@@ -148,18 +151,39 @@ public sealed class LotServiceTests : IDisposable
     {
         Running();
         lots.PlaceHold("LOT-0001", "ENGINEER_HOLD", "API");
-        lots.ApplyFdcEvent(Fdc("fdc-1"));
+        lots.ApplyHoldSignal(Fdc("fdc-1"));
         Assert.Equal(["ENGINEER_HOLD", "FDC_OOC"], lots.Holds("LOT-0001", activeOnly: true).Select(h => h.ReasonCode));
         // 已經要求過 PAUSE，第二筆 hold 不再排一次
         Assert.Equal([OutboxCommand.Register, OutboxCommand.Pause], Commands());
     }
 
     [Fact]
+    public void Yield_and_fdc_holds_are_deduplicated_separately()
+    {
+        Running();
+        Assert.True(lots.ApplyHoldSignal(Fdc("fdc-1")));
+        // FDC hold 還在：良率監控的 hold 是另一個原因，照樣建立；PAUSE 已要求過，不再排。
+        Assert.True(lots.ApplyHoldSignal(Yield("y-1")));
+        Assert.True(lots.ApplyHoldSignal(Yield("y-2")));
+        Assert.False(lots.ApplyHoldSignal(Yield("y-1")));
+        var holds = lots.Holds("LOT-0001", activeOnly: true);
+        Assert.Equal([("FDC_OOC", "FDC"), ("YIELD_PATTERN", "YIELD")], holds.Select(h => (h.ReasonCode, h.Source)));
+        Assert.Contains("already on hold #", lots.History("LOT-0001").Last().Detail);
+        Assert.Equal([OutboxCommand.Register, OutboxCommand.Pause], Commands());
+
+        // 只解除 FDC hold 不會 RESUME：良率 hold 還在。
+        lots.ReleaseHold("LOT-0001", holds[0].HoldId, "alice", "pressure ok");
+        Assert.Equal([OutboxCommand.Register, OutboxCommand.Pause], Commands());
+        lots.ReleaseHold("LOT-0001", holds[1].HoldId, "alice", "focus ring replaced");
+        Assert.Equal([OutboxCommand.Register, OutboxCommand.Pause, OutboxCommand.Resume], Commands());
+    }
+
+    [Fact]
     public void Fdc_warning_and_alarm_without_action_only_go_to_history()
     {
         Running();
-        Assert.True(lots.ApplyFdcEvent(Fdc("w1", null, "FDC_WARNING")));
-        Assert.True(lots.ApplyFdcEvent(Fdc("a2", null)));
+        Assert.True(lots.ApplyHoldSignal(Fdc("w1", null, "FDC_WARNING")));
+        Assert.True(lots.ApplyHoldSignal(Fdc("a2", null)));
         Assert.Empty(lots.Holds("LOT-0001"));
         Assert.Equal(["CREATE", "TRACK_IN", "FDC_WARNING", "FDC_ALARM"], Actions());
     }
@@ -237,7 +261,7 @@ public sealed class LotServiceTests : IDisposable
         Eap("PROCESS_STARTED");
         Eap("PROCESS_COMPLETED");
         Assert.Equal("lot_completed", Assert.Throws<MesException>(() => lots.PlaceHold("LOT-0001", "LATE", "API")).Error);
-        Assert.True(lots.ApplyFdcEvent(Fdc("late")));
+        Assert.True(lots.ApplyHoldSignal(Fdc("late")));
         Assert.Empty(lots.Holds("LOT-0001"));
     }
 
@@ -245,13 +269,13 @@ public sealed class LotServiceTests : IDisposable
     public void State_survives_a_restart()
     {
         Running();
-        lots.ApplyFdcEvent(Fdc("fdc-1"));
+        lots.ApplyHoldSignal(Fdc("fdc-1"));
         var reopened = database.Open(clock);
         Assert.Equal(LotState.Running, reopened.GetLot("LOT-0001")!.State);
         Assert.Single(reopened.Holds("LOT-0001", activeOnly: true));
         Assert.Equal(2, reopened.Outbox(OutboxStatus.Pending).Count);
         // 去重紀錄也留著：重啟後 broker 重送同一筆不會再套用
-        Assert.False(reopened.ApplyFdcEvent(Fdc("fdc-1")));
+        Assert.False(reopened.ApplyHoldSignal(Fdc("fdc-1")));
     }
 
     [Fact]
@@ -259,7 +283,7 @@ public sealed class LotServiceTests : IDisposable
     {
         Running();
         Running("LOT-0002");
-        lots.ApplyFdcEvent(Fdc("f1"));
+        lots.ApplyHoldSignal(Fdc("f1"));
         var due = lots.DueOutbox();
         Assert.Equal([("LOT-0001", OutboxCommand.Register), ("LOT-0002", OutboxCommand.Register)], due.Select(d => (d.LotId, d.Command)));
         lots.RetryOutbox(due[0].Id, "503", TimeSpan.FromSeconds(4));

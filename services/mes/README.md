@@ -1,7 +1,8 @@
 # MES（C# / ASP.NET Core + SQLite）
 
 批次（一個 FOUP 25 片）、路線、過站、hold／release 與履歷。
-FDC 判斷異常時要求 hold，MES 記下 hold 並叫 EAP 暫停機台，工程師解除後再繼續：
+FDC 或良率監控判斷異常時要求 hold，MES 記下 hold 並叫 EAP 暫停機台，工程師解除後再繼續
+（良率監控的閉環見 [analytics README](../analytics/README.md#3-即時良率監控fdc-看不到的-chamber-問題)）：
 
 ```text
 機台 ──HSMS──▶ EAP ──MQTT events──▶ FDC ──MQTT fdc (HOLD_LOT)──▶ MES
@@ -24,6 +25,7 @@ API 與一致性規則見 [contracts/mes-api.md](../../contracts/mes-api.md)。�
   API 和事件誰先到都一樣；開工時已有 hold（檢查與開工之間剛好被 hold）就馬上要求 PAUSE。
 - **要不要再 hold 由 MES 決定**：FDC 每筆 ALARM 都帶 `HOLD_LOT`；MES 在批次已有未解除的 FDC hold 時只記履歷，
   所以同一段異常只 hold 一次，而解除後再出現的異常會建立新的 hold（FDC 不知道 hold 何時被解除）。
+  良率監控（`YIELD_PATTERN`）用同樣的規則，和 FDC 的 hold 各自判斷。
 
 ## 執行
 
@@ -93,11 +95,12 @@ hold #3 是 FDC 的誤報：值 30.632 在正常範圍（30.0–30.8）內，但
 cd services/mes; dotnet test
 ```
 
-33 個 xUnit 測試：
+35 個 xUnit 測試：
 
 - 批次：建立、冪等、FOUP 衝突、路線前進、重啟後狀態仍在。
 - 過站：API 與事件兩個來源、重複事件、未知批次、開工時已有 hold。
-- hold：FDC hold 和 PAUSE 同交易、同一段異常只 hold 一次、解除後新的 ALARM 再 hold、多筆 hold 全部解除才 RESUME、已完成的批次。
+- hold：FDC hold 和 PAUSE 同交易、同一段異常只 hold 一次、解除後新的 ALARM 再 hold、多筆 hold 全部解除才 RESUME、已完成的批次、
+  FDC 與良率 hold 各自去重。
 - outbox：依序、退避重送、HCACK 5 視同成功、拒絕不重送、新增時立即送出。
 - HTTP（真的 Kestrel）：token、建立、track-in 成功／EAP 拒絕／EAP 連不上、hold／release、錯誤 JSON。
-- MQTT（內嵌 broker）：主題路由、壞訊息略過、MES 停機期間的 hold 在重連後補收。
+- MQTT（內嵌 broker）：主題路由（events、fdc、yield）、壞訊息略過、MES 停機期間的 hold 在重連後補收。

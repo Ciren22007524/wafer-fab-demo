@@ -8,7 +8,8 @@ MES 管批次（一個 FOUP 一批）、路線、過站、hold／release 與履�
 | 操作員／上層系統 → MES | HTTP（本文件） | 建立批次、track-in、hold、release、查詢 |
 | MES → EAP | EAP 的 HTTP 指令 API（`POST /lots`、`/commands/start\|pause\|resume`） | 登記批次、開工、暫停、繼續 |
 | EAP → MES | MQTT `fab/+/+/events`（[eap-events.md](eap-events.md)） | `PROCESS_STARTED` → track-in，`PROCESS_COMPLETED` → track-out |
-| FDC → MES | MQTT `fab/+/+/fdc`（[fdc-events.md](fdc-events.md)） | `HOLD_LOT` → hold，其他只記履歷 |
+| FDC → MES | MQTT `fab/+/+/fdc`（[fdc-events.md](fdc-events.md)） | `HOLD_LOT` → `FDC_OOC` hold，其他只記履歷 |
+| 良率監控 → MES | MQTT `fab/+/+/yield`（[yield-events.md](yield-events.md)） | `HOLD_LOT` → `YIELD_PATTERN` hold |
 
 所有批號、片號與數值都是展示資料。
 
@@ -54,7 +55,7 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
   - 成功，或機台回 HCACK 5（已經是這個狀態）：`DONE`。
   - EAP／機台暫時連不上（HTTP 502／503／504 或連線失敗）：退避重送，1 秒起每次加倍，最多 60 秒。
   - EAP 明確拒絕（例如批次已不在加工）：`FAILED`，記在履歷，不再重送。
-- **去重**：EAP 事件以 `eventId`、FDC 事件以 `fdcEventId` 去重，記錄和狀態變更在同一個交易，
+- **去重**：EAP 事件以 `eventId`、FDC 事件以 `fdcEventId`、良率事件以 `yieldEventId` 去重，記錄和狀態變更在同一個交易，
   MQTT 重送或 MES 重啟後補收都不會重複過站或重複 hold。去重紀錄保留 7 天。
 - **MQTT**：固定 client id、clean session = false、QoS 1；處理成功才回 PUBACK，失敗時主動斷線讓 broker 重送。
 - **track-in 的兩個來源**：API 的 track-in 與 EAP 的 `PROCESS_STARTED` 誰先到都一樣。
@@ -63,7 +64,9 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
 
 ## Hold 規則
 
-- FDC 事件帶 `action: HOLD_LOT`：批次沒有未解除的 `FDC_OOC` hold 時建立一筆（`refId` = `fdcEventId`）；
+- FDC 事件帶 `action: HOLD_LOT`：批次沒有未解除的 `FDC_OOC` hold 時建立一筆（`refId` = `fdcEventId`、source `FDC`）；
   已經有時只記履歷。同一段異常會連續好幾片 ALARM，這樣只 hold 一次；解除後再 ALARM 就是新的 hold。
+- 良率事件帶 `action: HOLD_LOT`：同樣的規則，原因是 `YIELD_PATTERN`（`refId` = `yieldEventId`、source `YIELD`）。
+  兩種原因各自判斷：FDC hold 還在時，良率監控的 hold 照樣建立，工程師要分別確認（壓力問題和晶圓圖上的問題不一定是同一件事）。
 - 加工中的批次出現第一筆有效 hold 時要求 EAP PAUSE；最後一筆 hold 解除、且之前要求過 PAUSE 時要求 RESUME。
-- 工程師 hold（`POST /lots/{lotId}/holds`）和 FDC hold 可以同時存在，要全部解除才會 RESUME。
+- 工程師 hold（`POST /lots/{lotId}/holds`）、FDC hold、良率 hold 可以同時存在，要全部解除才會 RESUME。

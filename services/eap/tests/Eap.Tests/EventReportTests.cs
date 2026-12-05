@@ -166,6 +166,30 @@ public class EventReportTests
     }
 
     [Fact]
+    public void Focus_ring_fault_marks_only_one_chamber_and_keeps_pressure_normal()
+    {
+        var handler = Configured();
+        var process = new EquipmentProcess(handler);
+        var translator = new EventTranslator(EquipmentInfo.EquipmentId, new EventSequencer("e"));
+        process.StartLot("SIM-UNIT", "ET-DEMO-A", 0);
+        process.Fault = "focus-ring";
+        var messages = new List<SecsMessage>();
+        for (var tick = 1; tick <= 100 && process.Run is not null; tick++)
+            messages.AddRange(process.Tick(tick));
+        var measured = messages.Where(m => m is { S: 6 } && m.SecsItem![1].FirstValue<uint>() == Ceid.MeasurementCollected)
+            .Select(m => translator.FromEventReport(m, Clock)).ToArray();
+        Assert.Contains(measured, e => e.Location == EquipmentProcess.FocusRingChamber);
+        Assert.Contains(measured, e => e.Location != EquipmentProcess.FocusRingChamber);
+        foreach (var e in measured)
+        {
+            Assert.Equal(EquipmentProcess.NormalReading(e.WaferId!), e.Value!.Value, 3);
+            var expected = e.Location == EquipmentProcess.FocusRingChamber ? "Edge-Ring" : null;
+            Assert.Equal(expected, handler.State.WaferMaps[e.WaferId!].Pattern);
+        }
+        Assert.DoesNotContain(messages, m => m.S == 5);
+    }
+
+    [Fact]
     public void Normal_reading_is_repeatable_and_varies_between_wafers()
     {
         var values = Enumerable.Range(1, 200).Select(i => EquipmentProcess.NormalReading($"LOT-0001-{i:000}")).ToArray();

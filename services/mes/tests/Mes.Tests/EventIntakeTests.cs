@@ -47,6 +47,27 @@ public sealed class EventIntakeTests : IDisposable
     }
 
     [Fact]
+    public void Yield_alarm_places_a_yield_pattern_hold()
+    {
+        var intake = Intake();
+        intake.Apply("fab/etch/ETCH-DEMO-01/events", EapEvent("e1", "PROCESS_STARTED"));
+        var alarm = JsonSerializer.Serialize(new
+        {
+            yieldEventId = "y1", kind = "YIELD_ALARM", severity = "ALARM", equipmentId = "ETCH-DEMO-01", chamber = "PM2",
+            lotId = "LOT-0001", waferId = "LOT-0001-06", pattern = "Edge-Ring", confidence = 0.912, defectDies = 140,
+            window = new { size = 5, seen = 5, hits = 3, minHits = 3, wafers = new[] { "LOT-0001-02", "LOT-0001-04", "LOT-0001-06" } },
+            action = "HOLD_LOT",
+        });
+        Assert.True(intake.Apply("fab/etch/ETCH-DEMO-01/yield", alarm));
+        Assert.False(intake.Apply("fab/etch/ETCH-DEMO-01/yield", alarm)); // 重送
+        var hold = Assert.Single(lots.Holds("LOT-0001"));
+        Assert.Equal(("YIELD_PATTERN", "YIELD", "LOT-0001-06"), (hold.ReasonCode, hold.Source, hold.WaferId));
+        Assert.Equal("PM2 Edge-Ring 3/5 wafers (LOT-0001-02,LOT-0001-04,LOT-0001-06) confidence 0.91", hold.Comment);
+        // fdcEventId 走 yield topic 不算數：每個 topic 只認自己的 ID 欄位。
+        Assert.False(intake.Apply("fab/etch/ETCH-DEMO-01/yield", FdcEvent("f1", "HOLD_LOT")));
+    }
+
+    [Fact]
     public void Bad_messages_are_skipped()
     {
         var intake = Intake();

@@ -11,10 +11,10 @@
 | 路徑 | 內容 | 狀態 |
 | --- | --- | --- |
 | `services/defect-inspection` | 晶圓圖檢視 app、CNN 缺陷形狀分類（WM-811K） | ✅ 已完成入門版 |
-| `services/eap` | 模擬蝕刻機與 EAP：SECS/GEM、E87 載具、E90 晶圓追蹤、E40／E94 工作、Stream 12 晶圓圖 | ✅ 已完成，58 個測試 |
+| `services/eap` | 模擬蝕刻機與 EAP：SECS/GEM、E87 載具、E90 晶圓追蹤、E40／E94 工作、Stream 12 晶圓圖 | ✅ 已完成，59 個測試 |
 | `services/fdc` | 即時 SPC 管制圖（訂閱 EAP 事件、異常要求 hold）、SECOM 上的 PCA 異常偵測（AUC 0.56，負面結果與原因見 README） | ✅ 已完成，29 個測試；LAM 資料待做 |
-| `services/mes` | 批次、路線、過站、hold／release、履歷；FDC hold → EAP PAUSE 的閉環（SQLite、outbox） | ✅ 已完成，33 個測試 |
-| `services/analytics` | 缺陷形狀 × 批號 × 機台的良率分析 | 規劃中 |
+| `services/mes` | 批次、路線、過站、hold／release、履歷；FDC／良率 hold → EAP PAUSE 的閉環（SQLite、outbox） | ✅ 已完成，35 個測試 |
+| `services/analytics` | WM-811K 上形狀 × 批 × 產品的良率分析、共通性分析（模擬機台履歷驗證）、即時晶圓圖監控（chamber 連續同形狀 → hold） | ✅ 已完成，23 個測試 |
 
 ## 技術棧
 
@@ -26,7 +26,8 @@
 | MES | C# / ASP.NET Core | SQLite |
 | 缺陷檢查 | Python 3.12 | PyTorch、scikit-learn、pandas |
 | FDC | Python 3.12 | scikit-learn、paho-mqtt、pytest（測試用 amqtt broker） |
-| 良率分析、檢視畫面 | Python 3.12 | pandas、Streamlit |
+| 良率分析 | Python 3.12 | pandas、SciPy、PyTorch、paho-mqtt |
+| 檢視畫面 | Python 3.12 | Streamlit |
 | 訊息 | MQTT（Mosquitto） | |
 | 部署 | Docker Compose、GitHub Actions | |
 
@@ -50,7 +51,8 @@ flowchart LR
   DI --> AN
   FDC --> AN
   FDC -- "HOLD_LOT" --> MES
-  AN -. "異常 → hold（規劃中）" .-> MES
+  EAP -- "WAFER_MAP" --> AN
+  AN -- "HOLD_LOT（chamber 連續同形狀）" --> MES
   MES -- "track-in · PAUSE / RESUME" --> EAP
 ```
 
@@ -96,6 +98,16 @@ poetry run pytest
 
 完整流程（broker → 模擬機台 → EAP → FDC，注入 drift／measurement 故障）見 [FDC README](services/fdc/README.md)，
 事件格式見 [contracts/fdc-events.md](contracts/fdc-events.md)。
+
+良率分析：WM-811K 上哪些形狀吃掉最多良率、是批次還是產品的問題，以及共通性分析（哪台機台）需要多少批才找得到：
+
+```sh
+poetry run python services/analytics/wm811k_yield.py
+poetry run python services/analytics/commonality.py
+```
+
+即時監控 FDC 看不到的問題（focus ring 磨耗：壓力正常，只有晶圓圖出現 Edge-Ring）見 [analytics README](services/analytics/README.md)，
+事件格式見 [contracts/yield-events.md](contracts/yield-events.md)。
 
 MES 接上 FDC 與 EAP 形成閉環：FDC 判異 → MES hold → EAP 暫停機台 → 工程師解除 → 繼續加工、過站：
 
