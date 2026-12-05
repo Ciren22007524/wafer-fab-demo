@@ -53,7 +53,8 @@ public sealed record WaferMap(string WaferId, int Rows, int Columns, string Bins
     }
 
     /// <summary>string.GetHashCode 每次執行都不同，這裡要固定的種子。</summary>
-    private static int StableHash(string text)
+    /// <summary>FNV-1a：不同於 string.GetHashCode，每次執行結果都相同。</summary>
+    internal static int StableHash(string text)
     {
         unchecked
         {

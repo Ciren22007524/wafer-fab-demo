@@ -70,6 +70,10 @@ public sealed class MqttEventSink : IEventSink
                 {
                     var options = new MqttClientOptionsBuilder()
                         .WithTcpServer(host, port)
+                        // MQTTnet 5 預設用 MQTT 5.0；契約只用到 3.1.1 的功能，明確指定才能連上只支援 3.1.1 的 broker
+                        // （例如開發用的 amqtt），不然 CONNECT 沒有回應會卡住。
+                        .WithProtocolVersion(MQTTnet.Formatter.MqttProtocolVersion.V311)
+                        .WithTimeout(TimeSpan.FromSeconds(10))
                         .WithClientId($"eap-{equipmentId}-{epoch}")
                         .WithCleanSession()
                         .WithWillTopic(StatusTopic).WithWillPayload(Status("OFFLINE")).WithWillRetain()

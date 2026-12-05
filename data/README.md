@@ -14,3 +14,11 @@
 
 這個檔案是用舊版 pandas／Python 2 存的，直接 `pd.read_pickle` 會失敗，
 請用 `services/defect-inspection/lswmd.py` 的 `load_lswmd()` 讀取。
+
+## SECOM 半導體製程資料（`secom/`）
+
+- 內容：一條半導體產線 1,567 筆生產紀錄、590 個感測器特徵（缺值是 `NaN`），
+  每筆標示良品（-1）或不良（1，共 104 筆）與時間戳。
+- 來源：UCI Machine Learning Repository 的「SECOM」資料集（McCann & Johnston, 2008），CC BY 4.0。
+- 下載解壓後把兩個檔案放成：`data/secom/secom.data`、`data/secom/secom_labels.data`（合計約 5 MB）。
+- 給 `services/fdc/secom.py` 驗證 PCA 異常偵測用。

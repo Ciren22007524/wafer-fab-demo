@@ -149,6 +149,34 @@ public class EventReportTests
     }
 
     [Fact]
+    public void Drift_fault_raises_pressure_a_little_more_each_wafer()
+    {
+        var process = new EquipmentProcess(Configured());
+        var translator = new EventTranslator(EquipmentInfo.EquipmentId, new EventSequencer("e"));
+        process.StartLot("SIM-UNIT", "ET-DEMO-A", 0);
+        process.Fault = "drift";
+        var messages = new List<SecsMessage>();
+        for (var tick = 1; tick <= 40 && process.Run is not null; tick++)
+            messages.AddRange(process.Tick(tick));
+        var events = messages.Where(m => m is { S: 6 } && m.SecsItem![1].FirstValue<uint>() == Ceid.MeasurementCollected)
+            .Select(m => translator.FromEventReport(m, Clock)).ToArray();
+        var offsets = events.Select(e => Math.Round(e.Value!.Value - EquipmentProcess.NormalReading(e.WaferId!), 2));
+        Assert.Equal([0.1, 0.2, 0.3], offsets);
+        Assert.DoesNotContain(messages, m => m.S == 5);
+    }
+
+    [Fact]
+    public void Normal_reading_is_repeatable_and_varies_between_wafers()
+    {
+        var values = Enumerable.Range(1, 200).Select(i => EquipmentProcess.NormalReading($"LOT-0001-{i:000}")).ToArray();
+        Assert.All(values, v => Assert.InRange(v, 30.0f, 30.8f));
+        Assert.Equal(values[7], EquipmentProcess.NormalReading("LOT-0001-008"));
+        // 有變化、平均接近 30.4，讓 FDC 的管制界限有意義。
+        Assert.True(values.Distinct().Count() > 100);
+        Assert.InRange(values.Average(), 30.35, 30.45);
+    }
+
+    [Fact]
     public void Robot_jam_sets_and_clears_alarm_and_process_state()
     {
         var handler = Configured();

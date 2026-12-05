@@ -12,7 +12,12 @@ dependencies = [
     "pillow (>=13.0.0,<14.0.0)",
     "torch (>=2.11.0,<3.0.0)",
     "scikit-learn (>=1.9.1,<2.0.0)",
+    "paho-mqtt (>=2.1,<3.0)",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["services/fdc/tests"]
+pythonpath = ["services/fdc"]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
@@ -29,3 +34,8 @@ priority = "explicit"
 
 [tool.poetry.dependencies]
 torch = {source = "pytorch"}
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^9.2.0"
+amqtt = "^0.12.2"
+

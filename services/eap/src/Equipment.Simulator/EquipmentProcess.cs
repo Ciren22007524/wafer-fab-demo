@@ -10,22 +10,38 @@ namespace Equipment.Simulator;
 /// </summary>
 public sealed partial class EquipmentProcess(EquipmentHandler handler)
 {
-    /// <summary>正常時 chamber 壓力在 30 mTorr 附近；measurement 故障時回報 45 mTorr。</summary>
-    public const float NormalPressure = 30.0f;
+    /// <summary>正常時 chamber 壓力在 30.4 mTorr 附近（30.0–30.8）；measurement 故障時回報 45 mTorr。</summary>
+    public const float NormalPressure = 30.4f;
     public const float FaultPressure = 45.0f;
+    /// <summary>drift 故障：每加工一片，壓力多偏 0.1 mTorr（例如 chamber 漏氣慢慢變嚴重）。</summary>
+    public const float DriftPerWafer = 0.1f;
     public const string PressureUnit = "mTorr";
 
     private string? fault;
+    private int driftedWafers;
     private Lock gate => handler.State.Sync;
 
     public EtchRun? Run { get; private set; }
     private EquipmentState State => handler.State;
 
-    /// <summary>展示用故障：jam（手臂拿著晶圓停住）、measurement（chamber 壓力回報 45 mTorr）、null 清除。</summary>
+    /// <summary>
+    /// 展示用故障：jam（手臂拿著晶圓停住）、measurement（chamber 壓力回報 45 mTorr）、
+    /// drift（壓力每片慢慢往上偏，還沒超過規格前就該被 FDC 的趨勢規則抓到）、null 清除。
+    /// </summary>
     public string? Fault
     {
         get { lock (gate) return fault; }
-        set { lock (gate) fault = value; }
+        set { lock (gate) (fault, driftedWafers) = (value, 0); }
+    }
+
+    /// <summary>
+    /// 正常的壓力量測：以片號當種子的近似常態雜訊（4 個均勻亂數相加，σ≈0.12），範圍 30.0–30.8，同一片每次相同。
+    /// </summary>
+    public static float NormalReading(string waferId)
+    {
+        var random = new Random(WaferMap.StableHash(waferId));
+        var noise = random.NextDouble() + random.NextDouble() + random.NextDouble() + random.NextDouble() - 2.0;
+        return (float)Math.Round(NormalPressure + noise * 0.2, 3);
     }
 
     public EquipmentProcess(EquipmentHandler handler, Func<double> clock) : this(handler)
@@ -226,8 +242,13 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
             };
             foreach (var finished in done)
             {
-                // 展示值：正常 30.0–30.8 mTorr 小幅變動；故障時 45 mTorr。
-                var value = fault == "measurement" ? FaultPressure : NormalPressure + Run.Tick % 5 * 0.2f;
+                // 展示值：正常 30.0–30.8 mTorr 小幅變動；measurement 故障 45 mTorr；drift 每片往上偏。
+                var value = fault switch
+                {
+                    "measurement" => FaultPressure,
+                    "drift" => NormalReading(finished.WaferId) + DriftPerWafer * ++driftedWafers,
+                    _ => NormalReading(finished.WaferId),
+                };
                 // 展示：壓力異常的那片在晶圓圖上留下 Edge-Ring。
                 if (fault == "measurement")
                     wafers[finished.WaferId].Pattern ??= "Edge-Ring";

@@ -88,7 +88,7 @@ public static class ControlApi
             var type = request.Type;
             switch (type)
             {
-                case "jam" or "measurement":
+                case "jam" or "measurement" or "drift":
                     server.Process.Fault = type;
                     break;
                 case "recipe-tamper":
@@ -109,7 +109,7 @@ public static class ControlApi
                     }
                     break;
                 default:
-                    return Results.Json(new { error = "unknown_fault", allowed = new[] { "jam", "measurement", "disconnect", "recipe-tamper", "clear" } },
+                    return Results.Json(new { error = "unknown_fault", allowed = new[] { "jam", "measurement", "drift", "disconnect", "recipe-tamper", "clear" } },
                         statusCode: StatusCodes.Status400BadRequest);
             }
             log.Event("equipment.fault", new() { ["type"] = type, ["notice"] = Notice });

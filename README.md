@@ -11,8 +11,8 @@
 | 路徑 | 內容 | 狀態 |
 | --- | --- | --- |
 | `services/defect-inspection` | 晶圓圖檢視 app、CNN 缺陷形狀分類（WM-811K） | ✅ 已完成入門版 |
-| `services/eap` | 模擬蝕刻機與 EAP：SECS/GEM、E87 載具、E90 晶圓追蹤、E40／E94 工作、Stream 12 晶圓圖 | ✅ 已完成，55 個測試 |
-| `services/fdc` | 感測器資料異常偵測（SECOM、LAM 蝕刻資料） | 規劃中 |
+| `services/eap` | 模擬蝕刻機與 EAP：SECS/GEM、E87 載具、E90 晶圓追蹤、E40／E94 工作、Stream 12 晶圓圖 | ✅ 已完成，57 個測試 |
+| `services/fdc` | 即時 SPC 管制圖（訂閱 EAP 事件、異常要求 hold）、SECOM 上的 PCA 異常偵測（AUC 0.56，負面結果與原因見 README） | ✅ 已完成，28 個測試；LAM 資料待做 |
 | `services/analytics` | 缺陷形狀 × 批號 × 機台的良率分析 | 規劃中 |
 | `services/mes` | 25 片一批的批次、過站、hold／release | 規劃中 |
 
@@ -25,7 +25,7 @@
 | EAP、模擬機台 | C# / .NET 10 | Secs4Net（SECS/HSMS）、MQTTnet、xUnit |
 | MES | C# / ASP.NET Core | SQLite |
 | 缺陷檢查 | Python 3.12 | PyTorch、scikit-learn、pandas |
-| FDC | Python 3.12 | scikit-learn、paho-mqtt |
+| FDC | Python 3.12 | scikit-learn、paho-mqtt、pytest（測試用 amqtt broker） |
 | 良率分析、檢視畫面 | Python 3.12 | pandas、Streamlit |
 | 訊息 | MQTT（Mosquitto） | |
 | 部署 | Docker Compose、GitHub Actions | |
@@ -85,6 +85,15 @@ dotnet test
 
 完整流程（放上 FOUP → 載具驗證 → 開工 → 取回晶圓圖 → CNN 分類）見 [EAP README](services/eap/README.md)，
 事件格式見 [contracts/eap-events.md](contracts/eap-events.md)。
+
+FDC 訂閱 EAP 的事件，用 SPC 管制圖判斷 chamber 壓力，異常時發布 `FDC_ALARM`（要求 hold）：
+
+```sh
+poetry run pytest
+```
+
+完整流程（broker → 模擬機台 → EAP → FDC，注入 drift／measurement 故障）見 [FDC README](services/fdc/README.md)，
+事件格式見 [contracts/fdc-events.md](contracts/fdc-events.md)。
 
 ## 資料夾
 

@@ -19,9 +19,11 @@
 
 - 一個 load port（LP1）、一支機械手臂（TM）、兩個 chamber（PM1、PM2）。
 - 每片：FOUP → 手臂 → chamber 加工 3 個 tick → 手臂 → 放回原 slot。手臂每個 tick 只做一個動作。
-- 每片加工完回報 chamber 壓力（正常 30.0–30.8 mTorr）；放回 FOUP 後可用 Stream 12 取晶圓圖。
+- 每片加工完回報 chamber 壓力（正常 30.0–30.8 mTorr，以片號為種子的近似常態雜訊，σ≈0.12）；
+  放回 FOUP 後可用 Stream 12 取晶圓圖。
 - 展示用故障（`POST /faults`，只在模擬機台上有）：
   - `measurement`：壓力變成 45 mTorr，那幾片的晶圓圖出現 Edge-Ring。
+  - `drift`：壓力每片多偏 0.1 mTorr，慢慢超出範圍，給 FDC 的趨勢規則抓。
   - `jam`：手臂拿著晶圓停住，發出 `ROBOT_WAFER_JAM` 警報，那片的晶圓圖出現刮傷（Scratch）。
   - `disconnect`：HSMS 斷線一段時間，機台暫存事件，重連後補送。
   - `recipe-tamper`：機台上的配方被改，開工前的 RMS 檢查會擋下來。
@@ -98,7 +100,8 @@ curl -X POST localhost:8085/commands/start -H "Authorization: Bearer demo-token-
 ```
 
 只想看事件持續流動時，模擬機台加 `--auto-run`：EAP 完成事件設定、load port 沒有 FOUP 時，
-機台自己每次開一批 25 片（不經過 E87／E40／E94）。加 `--mqtt localhost:1883` 讓 EAP 發布到 MQTT。
+機台自己每次開一批 25 片（不經過 E87／E40／E94）。加 `--mqtt localhost:1883` 讓 EAP 發布到 MQTT
+（MQTT 3.1.1，Mosquitto 或 `services/fdc/dev_broker.py` 都可以）。
 
 跑完後在專案根目錄用 CNN 分類取回的晶圓圖：
 
@@ -111,9 +114,9 @@ poetry run python services/defect-inspection/classify_eap_maps.py
 
 ## 測試
 
-55 個 xUnit 測試，涵蓋：
+57 個 xUnit 測試，涵蓋：
 
-- 機台模型：25 片 FOUP、手臂一次一個動作、chamber 容量、卡片、E90 狀態。
+- 機台模型：25 片 FOUP、手臂一次一個動作、chamber 容量、卡片、E90 狀態、壓力雜訊與 drift。
 - E87：slot map 決定晶圓所在 slot、取消、CAACK 錯誤碼、ContentMap、加工完可取走。
 - E40／E94：建立驗證、依序執行兩個 process job、PAUSE／RESUME 時 job 狀態跟著變。
 - Stream 12：對位設定、bin 資料、不認得的片號、缺陷形狀。

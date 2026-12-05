@@ -100,7 +100,7 @@ EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 
 | `CARRIER_CHECK` | EAP：FOUP ID／slot map 和登記的批次比對，接著送 S3F17 | carrierId、lotId、ok、reason |
 | `WAFER_MAP` | EAP：用 S12F3＋S12F15 取回的晶圓圖 | lotId、waferId、location（加工 chamber）、waferMap、defectDies |
 
-量測**超限**不是機台警報：機台只回報量測值，由下游的 FDC 判斷。
+量測**超限**不是機台警報：機台只回報量測值，由下游的 FDC 判斷（結果見 [fdc-events.md](fdc-events.md)）。
 
 ## 一批的事件順序
 
