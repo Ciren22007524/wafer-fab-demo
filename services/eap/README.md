@@ -114,11 +114,11 @@ poetry run python services/defect-inspection/classify_eap_maps.py
 
 ## 測試
 
-57 個 xUnit 測試，涵蓋：
+58 個 xUnit 測試，涵蓋：
 
 - 機台模型：25 片 FOUP、手臂一次一個動作、chamber 容量、卡片、E90 狀態、壓力雜訊與 drift。
 - E87：slot map 決定晶圓所在 slot、取消、CAACK 錯誤碼、ContentMap、加工完可取走。
-- E40／E94：建立驗證、依序執行兩個 process job、PAUSE／RESUME 時 job 狀態跟著變。
+- E40／E94：建立驗證、依序執行兩個 process job、PAUSE／RESUME 時 job 狀態跟著變、完成後重用同一個 job ID。
 - Stream 12：對位設定、bin 資料、不認得的片號、缺陷形狀。
 - 整合（真實 HSMS socket 與 HTTP）：載具自動驗證、RMS、開工到完工的事件順序、斷線 spool 補送、晶圓圖存檔。
 - MQTT（內嵌 broker）：topic、序號不倒退、Last Will。

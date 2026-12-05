@@ -44,8 +44,6 @@ class FdcEngine:
         self._sequence: dict[str, tuple[str, int]] = {}
         # 每台機台、每個批號用的配方（來自 PROCESS_STARTED）
         self._ppid: dict[tuple[str, str], str] = {}
-        # 已經要求 hold 的批號：同一批之後的 ALARM 照樣發布，但不重複要求 hold
-        self._held: set[tuple[str, str]] = set()
         self.stats = {"events": 0, "duplicates": 0, "outOfOrder": 0, "measurements": 0, "alarms": 0, "warnings": 0}
 
     def accept(self, event):
@@ -92,10 +90,9 @@ class FdcEngine:
             return []
         alarm = verdict.severity == ALARM
         self.stats["alarms" if alarm else "warnings"] += 1
-        action = None
-        if alarm and lot and (equipment, lot) not in self._held:
-            self._held.add((equipment, lot))
-            action = HOLD_LOT
+        # 每筆 ALARM 都要求 hold：批次目前有沒有被 hold、hold 有沒有被解除，只有 MES 知道，
+        # 由 MES 決定同一段異常不重複 hold（見 contracts/fdc-events.md）。
+        action = HOLD_LOT if alarm and lot else None
         out = {
             "fdcEventId": str(uuid.uuid4()),
             "kind": "FDC_ALARM" if alarm else "FDC_WARNING",

@@ -22,7 +22,7 @@ def engine_with_baseline(values=(30.3, 30.4, 30.5, 30.35, 30.45), lot="LOT-A", c
     return engine
 
 
-def test_alarm_requests_hold_once_per_lot():
+def test_every_alarm_requests_hold():
     engine = engine_with_baseline()
     [first] = engine.handle(measurement(45.0, "LOT-A-10"))
     assert first["kind"] == "FDC_ALARM" and first["severity"] == "ALARM"
@@ -31,8 +31,9 @@ def test_alarm_requests_hold_once_per_lot():
     assert first["rules"][0]["rule"] == "BEYOND_3_SIGMA"
     assert first["limits"]["center"] == 30.4
     assert first["source"]["epoch"] == "ep1"
+    # 要不要再 hold 由 MES 決定（同一批已有 FDC hold 時只記履歷），FDC 每筆 ALARM 都要求
     [second] = engine.handle(measurement(45.0, "LOT-A-11"))
-    assert second["kind"] == "FDC_ALARM" and "action" not in second
+    assert second["kind"] == "FDC_ALARM" and second["action"] == HOLD_LOT
     assert engine.stats["alarms"] == 2
 
 

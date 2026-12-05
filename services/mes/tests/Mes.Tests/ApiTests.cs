@@ -1,0 +1,134 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Mes.Api;
+using Microsoft.AspNetCore.Builder;
+
+namespace Mes.Tests;
+
+/// <summary>真的起 Kestrel，用 HTTP 呼叫 MES API；EAP 用假的。</summary>
+public sealed class ApiTests : IAsyncLifetime
+{
+    private const string Token = "mes-test-token-at-least-32-characters";
+    private readonly TempDatabase database = new();
+    private readonly FakeEap eap = new();
+    private readonly int port = Ports.Free();
+    private LotService lots = null!;
+    private WebApplication app = null!;
+    private HttpClient http = null!;
+
+    public async Task InitializeAsync()
+    {
+        lots = database.Open();
+        app = MesApi.Create(lots, eap.Client(), $"http://127.0.0.1:{port}", Token);
+        await app.StartAsync();
+        http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+    }
+
+    public async Task DisposeAsync()
+    {
+        http.Dispose();
+        await app.StopAsync();
+        await app.DisposeAsync();
+        database.Dispose();
+    }
+
+    private async Task<(HttpStatusCode Status, JsonElement Body)> Send(HttpMethod method, string path, object? body = null)
+    {
+        using var request = new HttpRequestMessage(method, path) { Content = body is null ? null : JsonContent.Create(body) };
+        using var response = await http.SendAsync(request);
+        var text = await response.Content.ReadAsStringAsync();
+        return (response.StatusCode, text.Length == 0 ? default : JsonDocument.Parse(text).RootElement.Clone());
+    }
+
+    private Task<(HttpStatusCode Status, JsonElement Body)> CreateLot() =>
+        Send(HttpMethod.Post, "lots", new { lotId = "LOT-0001", carrierId = "FOUP-0001", waferCount = 3 });
+
+    [Fact]
+    public async Task Requires_token_except_health()
+    {
+        using var anonymous = new HttpClient { BaseAddress = http.BaseAddress };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("lots")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await anonymous.GetAsync("health")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Create_then_get_lot()
+    {
+        var (status, body) = await CreateLot();
+        Assert.Equal(HttpStatusCode.Created, status);
+        Assert.Equal(("LOT-0001", "WAITING", "1100-MAIN-ETCH", "ET-DEMO-A", false),
+            (body.GetProperty("lotId").GetString(), body.GetProperty("state").GetString(), body.GetProperty("operation").GetString(),
+             body.GetProperty("ppid").GetString(), body.GetProperty("onHold").GetBoolean()));
+        Assert.Equal(HttpStatusCode.OK, (await CreateLot()).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Get, "lots/LOT-0001")).Status);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(HttpMethod.Get, "lots/NOPE")).Status);
+        Assert.Equal(1, (await Send(HttpMethod.Get, "lots?state=WAITING")).Body.GetArrayLength());
+        var (bad, error) = await Send(HttpMethod.Post, "lots", new { lotId = "", carrierId = "FOUP-0002" });
+        Assert.Equal((HttpStatusCode.BadRequest, "invalid_lot"), (bad, error.GetProperty("error").GetString()));
+    }
+
+    [Fact]
+    public async Task Track_in_registers_and_starts_on_eap()
+    {
+        await CreateLot();
+        var (status, body) = await Send(HttpMethod.Post, "lots/LOT-0001/track-in");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal("RUNNING", body.GetProperty("state").GetString());
+        Assert.Equal(["lots", "commands/start"], eap.Paths);
+        Assert.Equal("""{"lotId":"LOT-0001"}""", eap.Requests[1].Body);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(HttpMethod.Post, "lots/LOT-0001/track-in")).Status);
+    }
+
+    [Fact]
+    public async Task Track_in_rejected_by_eap_leaves_lot_waiting()
+    {
+        await CreateLot();
+        eap.Reply("commands/start", HttpStatusCode.Conflict, """{"ok":false,"error":"carrier_not_docked","reason":"carrier FOUP-0001 is not on the load port"}""");
+        var (status, body) = await Send(HttpMethod.Post, "lots/LOT-0001/track-in");
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Equal("carrier_not_docked", body.GetProperty("eap").GetProperty("error").GetString());
+        Assert.Equal(LotState.Waiting, lots.GetLot("LOT-0001")!.State);
+
+        eap.Unreachable = true;
+        Assert.Equal(HttpStatusCode.BadGateway, (await Send(HttpMethod.Post, "lots/LOT-0001/track-in")).Status);
+    }
+
+    [Fact]
+    public async Task Hold_and_release_through_the_api()
+    {
+        await CreateLot();
+        var (status, hold) = await Send(HttpMethod.Post, "lots/LOT-0001/holds", new { reasonCode = "ENGINEER_HOLD", comment = "check PM1" });
+        Assert.Equal(HttpStatusCode.Created, status);
+        var holdId = hold.GetProperty("holdId").GetInt64();
+        var (blocked, error) = await Send(HttpMethod.Post, "lots/LOT-0001/track-in");
+        Assert.Equal((HttpStatusCode.Conflict, "lot_on_hold"), (blocked, error.GetProperty("error").GetString()));
+        Assert.True((await Send(HttpMethod.Get, "lots/LOT-0001")).Body.GetProperty("onHold").GetBoolean());
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(HttpMethod.Post, $"lots/LOT-0001/holds/{holdId}/release", new { })).Status);
+        var (released, body) = await Send(HttpMethod.Post, $"lots/LOT-0001/holds/{holdId}/release", new { releasedBy = "alice", comment = "ok" });
+        Assert.Equal(HttpStatusCode.OK, released);
+        Assert.Equal("alice", body.GetProperty("releasedBy").GetString());
+        var history = (await Send(HttpMethod.Get, "lots/LOT-0001/history")).Body.EnumerateArray().Select(h => h.GetProperty("action").GetString());
+        Assert.Equal(["CREATE", "HOLD", "RELEASE"], history);
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Post, "lots/LOT-0001/track-in")).Status);
+    }
+
+    [Fact]
+    public async Task Invalid_json_is_a_bad_request()
+    {
+        using var content = new StringContent("{not json", System.Text.Encoding.UTF8, "application/json");
+        using var response = await http.PostAsync("lots", content);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Outbox_is_visible()
+    {
+        await CreateLot();
+        var (_, body) = await Send(HttpMethod.Get, "outbox?status=PENDING");
+        Assert.Equal("REGISTER", body[0].GetProperty("command").GetString());
+    }
+}

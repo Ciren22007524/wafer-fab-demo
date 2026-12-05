@@ -50,7 +50,7 @@ FDC 訂閱 EAP 的機台事件（[eap-events.md](eap-events.md)），用 SPC 管
 | `lotId`、`waferId`、`slot`、`value`、`unit` | 觸發的那一片與量測值 |
 | `rules` | 這一點觸發的所有規則（見下表） |
 | `limits` | 判斷用的中心線、σ 與 3σ 管制界限 |
-| `action` | `HOLD_LOT`：要求 MES hold 這一批。同一批只在第一筆 ALARM 帶，之後的 ALARM 照樣發布但不帶 |
+| `action` | `HOLD_LOT`：要求 MES hold 這一批。每筆 ALARM 都帶；同一段異常不重複 hold 由 MES 判斷（批次已有未解除的 FDC hold 時只記履歷，見 [mes-api.md](mes-api.md)） |
 | `source` | 觸發的 EAP 事件，可回頭對照 |
 
 ## 判異規則（Western Electric）
@@ -69,6 +69,7 @@ FDC 訂閱 EAP 的機台事件（[eap-events.md](eap-events.md)），用 SPC 管
 
 - 每張管制圖的前 N 筆量測（`--baseline`，預設 30）是 Phase I，只收集不判斷，之後界限固定。
 - 先用中位數與 MAD 排除明顯的異常點，再用平均與標準差算界限，Phase I 混進少數異常點也不會把界限拉寬。
+  要排除的點超過 20% 時不排除（點數少時 MAD 可能估得太小，把正常點也排掉）。
 - FDC 重新啟動後管制圖從頭建立（界限不持久化）。
 
 ## 收訊

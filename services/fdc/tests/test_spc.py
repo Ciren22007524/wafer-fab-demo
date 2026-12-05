@@ -32,6 +32,14 @@ def test_limits_ignore_a_few_outliers_in_baseline():
     assert limits.sigma < 0.25
 
 
+def test_small_baseline_with_a_tight_cluster_is_not_over_screened():
+    """實跑時遇到的：5 點裡 3 點幾乎一樣，MAD 很小，另外 2 個正常點被當成異常排除，σ 被壓到下限，之後大量誤報。"""
+    values = [30.378, 30.380, 30.377, 30.52, 30.21]
+    limits = estimate_limits(values, 0.01)
+    assert limits.sigma > 0.05
+    assert limits.lcl < 30.21 < 30.52 < limits.ucl
+
+
 def test_min_sigma_when_all_values_equal():
     assert estimate_limits([30.0] * 10, 0.05).sigma == 0.05
 

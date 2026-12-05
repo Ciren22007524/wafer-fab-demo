@@ -197,6 +197,31 @@ public class HostCommandTests
     }
 
     [Fact]
+    public void Job_ids_can_be_reused_after_the_control_job_completes()
+    {
+        // 同一批第二次進這台機台（例如下一站）時，主機常用同樣的 PJ／CJ ID。
+        // 曾經留著舊的已完成 CJ，用 ID 找到舊的那筆，新的 CJ 永遠不會完成，擋住下一批。
+        var (process, handler) = Create();
+        var t = 1;
+        for (var pass = 0; pass < 3; pass++)
+        {
+            var carrierId = $"FOUP-R{pass}";
+            DockVerified(process, handler, [1, 2], carrierId);
+
+            Assert.True(Acka(handler.Handle(CreateProcessJob("PJ-R", carrierId, [1, 2]), 3, 0)));
+            Assert.Equal(0, Objack(handler.Handle(CreateControlJob("CJ-R", "PJ-R"), 4, 0)));
+            Assert.Equal(ProcessState.Executing, handler.State.ProcessState);
+            for (var guard = 0; handler.State.ControlJobs.Single(c => c.Id == "CJ-R").State != ControlJobState.Completed; guard++)
+            {
+                Assert.True(guard < 200, $"pass {pass}: CJ-R never completed");
+                process.Tick(t++);
+            }
+            Assert.Equal(ProcessState.Idle, handler.State.ProcessState);
+            process.RemoveCarrier();
+        }
+    }
+
+    [Fact]
     public void Stream_12_returns_map_setup_and_bins_for_a_finished_wafer()
     {
         var (process, handler) = Create();

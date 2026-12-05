@@ -62,19 +62,21 @@ class Verdict:
         return ALARM if any(RULES[r][0] == ALARM for r in self.rules) else WARNING
 
 
-def estimate_limits(values, min_sigma, screen=3.5):
+def estimate_limits(values, min_sigma, screen=3.5, max_screened=0.2):
     """估計中心線與 σ。
 
     1. 先用中位數與 MAD 找出明顯的異常點（離中位數超過 screen 個穩健 σ）並排除。
     2. 剩下的點用平均與樣本標準差：MAD 對異常點穩健，但點數少時估計的變異很大，
        直接拿來當界限會常常估得太窄、誤判變多；排除異常點後改用標準差比較準。
+    3. 異常點應該是少數：要排除的超過 max_screened（20%）時，表示 MAD 估得太小（點數少時常見，
+       例如 5 點裡剛好 3 點很接近），這時不排除，全部的點都用。
     σ 太小（量測解析度不夠）時用 min_sigma，避免界限窄到每點都判異。
     """
     center = median(values)
     robust_sigma = median(abs(v - center) for v in values) * MAD_TO_SIGMA
     kept = [v for v in values if robust_sigma == 0 or abs(v - center) <= screen * robust_sigma]
-    if len(kept) < 2:
-        return Limits(center, max(robust_sigma, min_sigma))
+    if len(values) - len(kept) > max_screened * len(values):
+        kept = list(values)
     return Limits(mean(kept), max(stdev(kept), min_sigma))
 
 

@@ -13,8 +13,11 @@
 
 - 每個「機台 × chamber × 配方 × 參數」一張個別值管制圖（I chart）。chamber 和配方不同，正常值本來就不同，不能共用界限。
 - 前 N 筆（`--baseline`）算界限：先用中位數與 MAD 排除明顯異常點，再用平均與標準差。
-- 判異用 Western Electric 規則：超出 3σ 是 ALARM，第一次會帶 `HOLD_LOT`；其他規則（2 of 3 超過 2σ、4 of 5 超過 1σ、
+  要排除的超過 20% 時不排除：點數少時 MAD 可能估得太小，把正常點也當成異常（和 MES 一起實跑時遇到，見下方）。
+- 判異用 Western Electric 規則：超出 3σ 是 ALARM，帶 `HOLD_LOT`；其他規則（2 of 3 超過 2σ、4 of 5 超過 1σ、
   連續 8 點同側、連續 6 點趨勢）是 WARNING，用來在超出界限前提早看到偏移。
+- 每筆 ALARM 都要求 hold，要不要真的再 hold 由 MES 決定：批次目前有沒有 hold、hold 何時被解除只有 MES 知道。
+  早期版本是 FDC 自己記「這批 hold 過了」，結果工程師解除後再出現的真異常不會再 hold，和 MES 一起實跑時發現後改掉。
 - 丟掉重送（同一個 `eventId`）與倒退（同一個 epoch 內 `seq` 變小）的事件。
 
 ### Phase I 要多少筆
@@ -58,7 +61,7 @@ curl -X POST localhost:8084/faults -H "Content-Type: application/json" -d '{"typ
 
 - drift：PM1 先出現兩次 `FOUR_OF_FIVE_BEYOND_1_SIGMA` WARNING，再過兩片才超出 3σ 變成 ALARM 並要求 hold；
   PM2 先出現 `SIX_TRENDING`。也就是趨勢規則比 3σ 早一步看到偏移。
-- measurement（45 mTorr）：第一片就 ALARM，同一批只要求 hold 一次。
+- measurement（45 mTorr）：第一片就 ALARM 並要求 hold。
 - drift 之前有 1 次 WARNING 誤報，和上表的預期一致。
 
 ## SECOM 離線驗證
@@ -109,8 +112,11 @@ T² 或 SPE 超過訓練期良品的 99 百分位就判異常，報告測試期�
 poetry run pytest
 ```
 
-28 個測試：判異規則、界限估計、誤報率隨 baseline 變化、去重與倒退、每 chamber／配方分開的管制圖、
-hold 只要求一次、真實 MQTT broker 的整合測試（含 Last Will 與狀態 topic），以及用合成資料測試 SECOM 的流程。
+29 個測試：判異規則、界限估計（含少量基準時不過度排除）、誤報率隨 baseline 變化、去重與倒退、
+每 chamber／配方分開的管制圖、每筆 ALARM 都要求 hold、真實 MQTT broker 的整合測試（含 Last Will 與狀態 topic），
+以及用合成資料測試 SECOM 的流程。
+
+FDC 和 MES、EAP 一起跑的完整閉環（hold → 機台 PAUSE → 解除 → RESUME）見 [MES README](../mes/README.md)。
 
 ## 之後
 

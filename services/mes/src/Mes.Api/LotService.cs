@@ -1,0 +1,391 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
+
+namespace Mes.Api;
+
+public sealed record CreateLotRequest(string? LotId, string? CarrierId, string[]? WaferIds, int? WaferCount, string? Product, string? RouteId);
+
+/// <summary>FDC 事件（contracts/fdc-events.md）中 MES 用得到的欄位。</summary>
+public sealed record FdcSignal(
+    string FdcEventId, string Kind, string? Action, string? LotId, string? WaferId, string? EquipmentId, string? Chamber,
+    string? Ppid, string? Summary);
+
+/// <summary>
+/// MES 的批次邏輯與 SQLite 儲存。每個會改變狀態的操作都在一個交易裡完成：
+/// 批次狀態、hold、履歷，以及要送給 EAP 的指令（outbox）一起寫入，不會出現「hold 記下了、PAUSE 卻沒排進去」的情況。
+/// 同一個 process 內用一把鎖讓寫入依序進行（SQLite 一次也只允許一個寫入者）。
+/// </summary>
+public sealed partial class LotService
+{
+    public const int FoupSlots = 25;
+    public const string DefaultProduct = "DEMO-PRODUCT";
+    public const string FdcHoldReason = "FDC_OOC";
+    /// <summary>已處理的 MQTT 訊息 ID 保留天數，超過就清掉（重送不會隔這麼久）。</summary>
+    public static readonly TimeSpan ProcessedRetention = TimeSpan.FromDays(7);
+
+    private readonly string connectionString;
+    private readonly TimeProvider clock;
+    private readonly Lock gate = new();
+
+    public LotService(string databasePath, TimeProvider? clock = null)
+    {
+        connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath, Pooling = true, DefaultTimeout = 30 }.ToString();
+        this.clock = clock ?? TimeProvider.System;
+        Migrate();
+    }
+
+    /// <summary>有新的 outbox 指令時通知背景送出程式，不用等下一次輪詢。</summary>
+    public event Action? OutboxChanged;
+
+    public string Now() => clock.GetUtcNow().ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+
+    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
+    private static partial Regex IdPattern();
+
+    // ───────────────────────────── 查詢 ─────────────────────────────
+
+    public Lot? GetLot(string lotId)
+    {
+        using var db = Open();
+        return QueryLots(db, null, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault();
+    }
+
+    public IReadOnlyList<Lot> ListLots(string? state = null)
+    {
+        using var db = Open();
+        return state is null ? QueryLots(db, null, "ORDER BY created_at, lot_id")
+            : QueryLots(db, null, "WHERE state = $state ORDER BY created_at, lot_id", ("$state", state));
+    }
+
+    public IReadOnlyList<Hold> Holds(string lotId, bool activeOnly = false)
+    {
+        using var db = Open();
+        return QueryHolds(db, null, lotId, activeOnly);
+    }
+
+    public IReadOnlyList<HistoryEntry> History(string lotId)
+    {
+        using var db = Open();
+        using var command = Command(db, null, "SELECT id, lot_id, at, action, operation, state, source, detail, ref_id FROM history WHERE lot_id = $id ORDER BY id",
+            ("$id", lotId));
+        using var reader = command.ExecuteReader();
+        var list = new List<HistoryEntry>();
+        while (reader.Read())
+            list.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), Text(reader, 4),
+                reader.GetString(5), reader.GetString(6), Text(reader, 7), Text(reader, 8)));
+        return list;
+    }
+
+    public IReadOnlyList<OutboxItem> Outbox(string? status = null)
+    {
+        using var db = Open();
+        return QueryOutbox(db, status is null ? "ORDER BY id" : "WHERE status = $status ORDER BY id", ("$status", status));
+    }
+
+    // ───────────────────────────── 批次 ─────────────────────────────
+
+    /// <summary>
+    /// 建立批次，停在路線第一站 WAITING，並排入 REGISTER 讓 EAP 認得這個 FOUP。
+    /// 冪等：同樣的 lotId 與內容再送一次回傳原本的批次（created = false）；內容不同回 409。
+    /// </summary>
+    public (Lot Lot, bool Created) CreateLot(CreateLotRequest request)
+    {
+        var lotId = request.LotId ?? "";
+        var carrierId = request.CarrierId ?? "";
+        var routeId = request.RouteId ?? Routes.EtchDemo.RouteId;
+        var product = request.Product ?? DefaultProduct;
+        if (!IdPattern().IsMatch(lotId) || !IdPattern().IsMatch(carrierId) || !IdPattern().IsMatch(product))
+            throw new MesException(400, "invalid_lot", "lotId, carrierId and product must be 1-64 characters of letters, digits, '.', '_' or '-'");
+        if (!Routes.All.ContainsKey(routeId))
+            throw new MesException(400, "unknown_route", $"route {routeId} does not exist");
+        string[] wafers;
+        if (request.WaferIds is { Length: > 0 } given)
+        {
+            if (request.WaferCount is { } count && count != given.Length)
+                throw new MesException(400, "invalid_lot", "waferCount does not match waferIds");
+            wafers = given;
+        }
+        else
+            wafers = [.. Enumerable.Range(1, request.WaferCount ?? FoupSlots).Select(i => $"{lotId}-{i:00}")];
+        if (wafers.Length is 0 or > FoupSlots || wafers.Distinct().Count() != wafers.Length || wafers.Any(w => !IdPattern().IsMatch(w)))
+            throw new MesException(400, "invalid_lot", $"a lot needs 1 to {FoupSlots} distinct wafer IDs");
+
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            if (QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() is { } existing)
+            {
+                if (existing.CarrierId == carrierId && existing.WaferIds.SequenceEqual(wafers) && existing.RouteId == routeId && existing.Product == product)
+                    return (existing, false);
+                throw new MesException(409, "lot_exists", $"lot {lotId} already exists with different content");
+            }
+            if (QueryLots(db, tx, "WHERE carrier_id = $carrier AND state <> $completed", ("$carrier", carrierId), ("$completed", LotState.Completed))
+                .FirstOrDefault() is { } other)
+                throw new MesException(409, "carrier_in_use", $"carrier {carrierId} is used by lot {other.LotId}");
+            var now = Now();
+            Execute(db, tx, """
+                INSERT INTO lots (lot_id, carrier_id, product, route_id, step_index, state, wafer_ids, pause_requested, created_at, updated_at)
+                VALUES ($id, $carrier, $product, $route, 0, $state, $wafers, 0, $now, $now)
+                """, ("$id", lotId), ("$carrier", carrierId), ("$product", product), ("$route", routeId), ("$state", LotState.Waiting),
+                ("$wafers", JsonSerializer.Serialize(wafers)), ("$now", now));
+            var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).Single();
+            AddHistory(db, tx, lot, "CREATE", "API", $"{wafers.Length} wafers in {carrierId}, route {routeId}");
+            Enqueue(db, tx, lot, OutboxCommand.Register, RegisterPayload(lot));
+            tx.Commit();
+            Notify();
+            return (lot, true);
+        }
+    }
+
+    /// <summary>track-in 前的檢查：批次在這一站 WAITING、沒有 hold、這一站有機台。實際開工由呼叫端送給 EAP。</summary>
+    public (Lot Lot, RouteStep Step) CheckTrackIn(string lotId)
+    {
+        var lot = GetLot(lotId) ?? throw UnknownLot(lotId);
+        if (lot.State != LotState.Waiting || lot.Step is not { } step)
+            throw new MesException(409, "not_waiting", $"lot {lotId} is {lot.State}");
+        if (Holds(lotId, activeOnly: true).Count > 0)
+            throw new MesException(409, "lot_on_hold", $"lot {lotId} is on hold");
+        return (lot, step);
+    }
+
+    /// <summary>EAP 接受開工後記錄 track-in；EAP 的 PROCESS_STARTED 也會呼叫，兩邊誰先到都一樣。</summary>
+    public Lot TrackIn(string lotId, string operation, string source, string? refId = null)
+    {
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
+            if (lot.Step?.Operation != operation || lot.State != LotState.Waiting)
+                return lot;
+            lot = UpdateLot(db, tx, lot, lot with { State = LotState.Running });
+            AddHistory(db, tx, lot, "TRACK_IN", source, $"{lot.Step!.EquipmentId} {lot.Step.Ppid}", refId);
+            // 檢查完到機台真的開工之間剛好被 hold：馬上要求 PAUSE。
+            if (QueryHolds(db, tx, lotId, activeOnly: true).Count > 0)
+                lot = RequestPause(db, tx, lot, "lot was on hold when processing started");
+            tx.Commit();
+            Notify();
+            return lot;
+        }
+    }
+
+    /// <summary>機台加工完成（EAP 的 PROCESS_COMPLETED）：track-out，前進到下一站；有 hold 也照記，因為加工已經做完了。</summary>
+    private Lot TrackOut(SqliteConnection db, SqliteTransaction tx, Lot lot, string source, string? refId)
+    {
+        var finished = lot.Step!;
+        var next = lot.StepIndex + 1;
+        var state = next >= lot.Route.Steps.Count ? LotState.Completed : LotState.Waiting;
+        lot = UpdateLot(db, tx, lot, lot with { StepIndex = next, State = state, PauseRequested = false });
+        AddHistory(db, tx, lot, "TRACK_OUT", source, $"finished {finished.Operation} on {finished.EquipmentId}", refId, finished.Operation);
+        if (state == LotState.Waiting)
+            Enqueue(db, tx, lot, OutboxCommand.Register, RegisterPayload(lot));
+        return lot;
+    }
+
+    // ───────────────────────────── Hold ─────────────────────────────
+
+    /// <summary>
+    /// 加一筆 hold。冪等：同一個 refId（例如 FDC 的 fdcEventId）只會建立一次。
+    /// 批次正在加工、且這是第一筆有效的 hold 時，同一個交易裡排入 PAUSE。
+    /// </summary>
+    public (Hold Hold, bool Created) PlaceHold(string lotId, string reasonCode, string source, string? comment = null, string? waferId = null, string? refId = null)
+    {
+        if (!IdPattern().IsMatch(reasonCode))
+            throw new MesException(400, "invalid_hold", "reasonCode is required");
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var result = PlaceHold(db, tx, lotId, reasonCode, source, comment, waferId, refId);
+            tx.Commit();
+            Notify();
+            return result;
+        }
+    }
+
+    private (Hold Hold, bool Created) PlaceHold(SqliteConnection db, SqliteTransaction tx, string lotId, string reasonCode, string source,
+        string? comment, string? waferId, string? refId)
+    {
+        var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
+        if (refId is not null && QueryHolds(db, tx, lotId, false).FirstOrDefault(h => h.RefId == refId) is { } same)
+            return (same, false);
+        if (lot.State == LotState.Completed)
+            throw new MesException(409, "lot_completed", $"lot {lotId} has completed its route");
+        var id = Insert(db, tx, """
+            INSERT INTO holds (lot_id, reason_code, source, comment, wafer_id, ref_id, operation, created_at)
+            VALUES ($lot, $reason, $source, $comment, $wafer, $ref, $op, $now)
+            """, ("$lot", lotId), ("$reason", reasonCode), ("$source", source), ("$comment", comment), ("$wafer", waferId),
+            ("$ref", refId), ("$op", lot.Step?.Operation), ("$now", Now()));
+        AddHistory(db, tx, lot, "HOLD", source, $"#{id} {reasonCode}" + (comment is null ? "" : $": {comment}"), refId);
+        if (lot.State == LotState.Running && !lot.PauseRequested)
+            RequestPause(db, tx, lot, $"hold #{id} {reasonCode}");
+        return (QueryHolds(db, tx, lotId, false).Single(h => h.HoldId == id), true);
+    }
+
+    /// <summary>解除 hold。冪等：已解除的再解除一次回傳原本的紀錄。最後一筆解除、且之前因 hold 要求過 PAUSE 時排入 RESUME。</summary>
+    public Hold ReleaseHold(string lotId, long holdId, string? by, string? comment)
+    {
+        if (string.IsNullOrWhiteSpace(by))
+            throw new MesException(400, "invalid_release", "releasedBy is required");
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
+            var hold = QueryHolds(db, tx, lotId, false).FirstOrDefault(h => h.HoldId == holdId)
+                ?? throw new MesException(404, "unknown_hold", $"lot {lotId} has no hold #{holdId}");
+            if (!hold.Active)
+                return hold;
+            Execute(db, tx, "UPDATE holds SET released_at = $now, released_by = $by, release_comment = $comment WHERE hold_id = $id",
+                ("$now", Now()), ("$by", by), ("$comment", comment), ("$id", holdId));
+            AddHistory(db, tx, lot, "RELEASE", "API", $"#{holdId} {hold.ReasonCode} by {by}" + (comment is null ? "" : $": {comment}"));
+            if (QueryHolds(db, tx, lotId, activeOnly: true).Count == 0 && lot.State == LotState.Running && lot.PauseRequested)
+            {
+                lot = UpdateLot(db, tx, lot, lot with { PauseRequested = false });
+                Enqueue(db, tx, lot, OutboxCommand.Resume, null);
+                AddHistory(db, tx, lot, "RESUME_REQUESTED", "MES", "all holds released");
+            }
+            tx.Commit();
+            Notify();
+            return QueryHolds(db, null, lotId, false).Single(h => h.HoldId == holdId);
+        }
+    }
+
+    private Lot RequestPause(SqliteConnection db, SqliteTransaction tx, Lot lot, string why)
+    {
+        lot = UpdateLot(db, tx, lot, lot with { PauseRequested = true });
+        Enqueue(db, tx, lot, OutboxCommand.Pause, null);
+        AddHistory(db, tx, lot, "PAUSE_REQUESTED", "MES", why);
+        return lot;
+    }
+
+    // ───────────────────────────── 事件 ─────────────────────────────
+
+    /// <summary>
+    /// 套用 EAP 事件（contracts/eap-events.md）：PROCESS_STARTED → track-in，PROCESS_COMPLETED → track-out。
+    /// 以 eventId 去重（和狀態變更同一個交易），MQTT 重送不會重複過站。回傳 true 表示有改變。
+    /// </summary>
+    public bool ApplyEapEvent(string eventId, string kind, string? lotId)
+    {
+        if (kind is not ("PROCESS_STARTED" or "PROCESS_COMPLETED") || lotId is null)
+            return false;
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault();
+            // 不是 MES 建立的批次（例如模擬機台的 --auto-run）：不管。
+            if (lot is null || !FirstTime(db, tx, eventId, kind))
+                return false;
+            if (kind == "PROCESS_STARTED" && lot.State == LotState.Waiting)
+            {
+                lot = UpdateLot(db, tx, lot, lot with { State = LotState.Running });
+                AddHistory(db, tx, lot, "TRACK_IN", "EAP", "equipment started processing", eventId);
+                if (QueryHolds(db, tx, lotId, activeOnly: true).Count > 0)
+                    RequestPause(db, tx, lot, "lot was on hold when processing started");
+            }
+            else if (kind == "PROCESS_COMPLETED" && lot.State == LotState.Running)
+                TrackOut(db, tx, lot, "EAP", eventId);
+            // 一般情況：API track-in 後機台回報開工，記下確認即可
+            else if (kind == "PROCESS_STARTED" && lot.State == LotState.Running)
+                AddHistory(db, tx, lot, "PROCESS_STARTED", "EAP", "equipment confirmed processing started", eventId);
+            else
+                AddHistory(db, tx, lot, "IGNORED_EVENT", "EAP", $"{kind} while {lot.State}", eventId);
+            tx.Commit();
+            Notify();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 套用 FDC 事件（contracts/fdc-events.md）：action 為 HOLD_LOT、且批次沒有未解除的 FDC hold 時建立 hold
+    /// （refId = fdcEventId，冪等）；其他 FDC_ALARM／FDC_WARNING 只記在履歷。
+    /// </summary>
+    public bool ApplyFdcEvent(FdcSignal signal)
+    {
+        if (signal.LotId is null)
+            return false;
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", signal.LotId)).FirstOrDefault();
+            if (lot is null || !FirstTime(db, tx, signal.FdcEventId, signal.Kind))
+                return false;
+            // 同一段異常會連續好幾片 ALARM：已經有未解除的 FDC hold 時只記履歷，不重複 hold；
+            // 解除之後再出現 ALARM 就是新的異常，建立新的 hold。
+            var fdcHold = QueryHolds(db, tx, lot.LotId, activeOnly: true).FirstOrDefault(h => h.ReasonCode == FdcHoldReason);
+            if (signal.Action == "HOLD_LOT" && lot.State != LotState.Completed && fdcHold is null)
+                PlaceHold(db, tx, lot.LotId, FdcHoldReason, "FDC", signal.Summary, signal.WaferId, signal.FdcEventId);
+            else if (fdcHold is not null)
+                AddHistory(db, tx, lot, signal.Kind, "FDC", $"{signal.WaferId} {signal.Summary} (already on hold #{fdcHold.HoldId})", signal.FdcEventId);
+            else
+                AddHistory(db, tx, lot, signal.Kind, "FDC", $"{signal.WaferId} {signal.Summary}", signal.FdcEventId);
+            tx.Commit();
+            Notify();
+            return true;
+        }
+    }
+
+    private bool FirstTime(SqliteConnection db, SqliteTransaction tx, string messageId, string kind) =>
+        Execute(db, tx, "INSERT OR IGNORE INTO processed_messages (message_id, kind, at) VALUES ($id, $kind, $now)",
+            ("$id", messageId), ("$kind", kind), ("$now", Now())) == 1;
+
+    // ───────────────────────────── Outbox ─────────────────────────────
+
+    /// <summary>
+    /// 到期、可以送的指令：每個批次只取最早一筆未完成的，前一筆沒送成功之前不送下一筆（PAUSE 一定在 RESUME 之前）。
+    /// </summary>
+    public IReadOnlyList<OutboxItem> DueOutbox()
+    {
+        using var db = Open();
+        var pending = QueryOutbox(db, "WHERE status = $status ORDER BY id", ("$status", OutboxStatus.Pending));
+        var now = Now();
+        return [.. pending.GroupBy(i => i.LotId).Select(g => g.First()).Where(i => string.CompareOrdinal(i.NextAttemptAt, now) <= 0)];
+    }
+
+    public void CompleteOutbox(long id, string status, string detail)
+    {
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var item = QueryOutbox(db, tx, "WHERE id = $id", ("$id", id)).Single();
+            Execute(db, tx, "UPDATE outbox SET status = $status, attempts = attempts + 1, completed_at = $now, last_error = $error WHERE id = $id",
+                ("$status", status), ("$now", Now()), ("$error", status == OutboxStatus.Done ? null : detail), ("$id", id));
+            if (QueryLots(db, tx, "WHERE lot_id = $id", ("$id", item.LotId)).FirstOrDefault() is { } lot)
+                AddHistory(db, tx, lot, status == OutboxStatus.Done ? $"EAP_{item.Command}" : $"EAP_{item.Command}_FAILED", "EAP", detail, $"outbox-{id}");
+            tx.Commit();
+        }
+    }
+
+    public void RetryOutbox(long id, string error, TimeSpan delay)
+    {
+        lock (gate)
+        {
+            using var db = Open();
+            Execute(db, null, "UPDATE outbox SET attempts = attempts + 1, last_error = $error, next_attempt_at = $next WHERE id = $id",
+                ("$error", error), ("$next", (clock.GetUtcNow() + delay).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")), ("$id", id));
+        }
+    }
+
+    private void Enqueue(SqliteConnection db, SqliteTransaction tx, Lot lot, string command, string? payload)
+    {
+        var now = Now();
+        Execute(db, tx, """
+            INSERT INTO outbox (lot_id, command, payload, status, attempts, created_at, next_attempt_at)
+            VALUES ($lot, $command, $payload, $status, 0, $now, $now)
+            """, ("$lot", lot.LotId), ("$command", command), ("$payload", payload), ("$status", OutboxStatus.Pending), ("$now", now));
+    }
+
+    public static string RegisterPayload(Lot lot) => JsonSerializer.Serialize(new
+    {
+        lotId = lot.LotId, carrierId = lot.CarrierId, waferIds = lot.WaferIds, ppid = lot.Step!.Ppid,
+    });
+
+    private void Notify() => OutboxChanged?.Invoke();
+
+    private static MesException UnknownLot(string lotId) => new(404, "unknown_lot", $"lot {lotId} does not exist");
+}

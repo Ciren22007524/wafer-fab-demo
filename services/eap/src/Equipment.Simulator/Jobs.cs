@@ -130,6 +130,9 @@ public sealed partial class EquipmentProcess
         var control = new ControlJob { Id = id, ProcessJobs = jobs, AutoStart = auto };
         foreach (var job in jobs)
             State.ProcessJobs[job].ControlJobId = id;
+        // 完成後可以重用 ID（例如同一批第二次進這台機台）：先移除同名的已完成紀錄，
+        // 不然之後用 ID 找 control job 會找到舊的那筆，新的永遠不會完成，擋住下一批。
+        State.ControlJobs.RemoveAll(c => c.Id == id);
         State.ControlJobs.Add(control);
         List<SecsMessage?> messages = [ControlEvent(control)];
         // 機台閒置就立即開始，host 收到 S14F10 時批次已經在跑。

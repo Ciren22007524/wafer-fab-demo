@@ -11,10 +11,10 @@
 | 路徑 | 內容 | 狀態 |
 | --- | --- | --- |
 | `services/defect-inspection` | 晶圓圖檢視 app、CNN 缺陷形狀分類（WM-811K） | ✅ 已完成入門版 |
-| `services/eap` | 模擬蝕刻機與 EAP：SECS/GEM、E87 載具、E90 晶圓追蹤、E40／E94 工作、Stream 12 晶圓圖 | ✅ 已完成，57 個測試 |
-| `services/fdc` | 即時 SPC 管制圖（訂閱 EAP 事件、異常要求 hold）、SECOM 上的 PCA 異常偵測（AUC 0.56，負面結果與原因見 README） | ✅ 已完成，28 個測試；LAM 資料待做 |
+| `services/eap` | 模擬蝕刻機與 EAP：SECS/GEM、E87 載具、E90 晶圓追蹤、E40／E94 工作、Stream 12 晶圓圖 | ✅ 已完成，58 個測試 |
+| `services/fdc` | 即時 SPC 管制圖（訂閱 EAP 事件、異常要求 hold）、SECOM 上的 PCA 異常偵測（AUC 0.56，負面結果與原因見 README） | ✅ 已完成，29 個測試；LAM 資料待做 |
+| `services/mes` | 批次、路線、過站、hold／release、履歷；FDC hold → EAP PAUSE 的閉環（SQLite、outbox） | ✅ 已完成，33 個測試 |
 | `services/analytics` | 缺陷形狀 × 批號 × 機台的良率分析 | 規劃中 |
-| `services/mes` | 25 片一批的批次、過站、hold／release | 規劃中 |
 
 ## 技術棧
 
@@ -49,7 +49,9 @@ flowchart LR
   EAP -- "S6F11 感測器事件" --> FDC
   DI --> AN
   FDC --> AN
-  AN -- "異常 → hold" --> MES
+  FDC -- "HOLD_LOT" --> MES
+  AN -. "異常 → hold（規劃中）" .-> MES
+  MES -- "track-in · PAUSE / RESUME" --> EAP
 ```
 
 各模組的公開資料集彼此不是同一批晶圓（例如 SECOM 的感測器資料和 WM-811K 的晶圓圖沒有對應關係），
@@ -94,6 +96,15 @@ poetry run pytest
 
 完整流程（broker → 模擬機台 → EAP → FDC，注入 drift／measurement 故障）見 [FDC README](services/fdc/README.md)，
 事件格式見 [contracts/fdc-events.md](contracts/fdc-events.md)。
+
+MES 接上 FDC 與 EAP 形成閉環：FDC 判異 → MES hold → EAP 暫停機台 → 工程師解除 → 繼續加工、過站：
+
+```sh
+cd services/mes
+dotnet test
+```
+
+五個服務怎麼啟動、展示腳本與實跑結果見 [MES README](services/mes/README.md)，API 見 [contracts/mes-api.md](contracts/mes-api.md)。
 
 ## 資料夾
 

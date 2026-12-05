@@ -8,6 +8,11 @@ bin/
 obj/
 TestResults/
 
+# MES 的 SQLite 資料庫（執行時產生）
+*.db
+*.db-wal
+*.db-shm
+
 # 資料集太大（2 GB），不放進 git，下載方式見 data/README.md
 data/*
 !data/README.md
