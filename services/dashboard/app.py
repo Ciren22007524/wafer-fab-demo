@@ -1,4 +1,4 @@
-"""模擬晶圓廠儀表板：服務狀態、機台、批次與 hold、FDC 管制圖、晶圓圖與良率警報，加上開工、注入故障、解除 hold。
+"""模擬晶圓廠儀表板：服務狀態、機台、批次與 hold、FDC 管制圖、R2R、晶圓圖與良率警報，加上開工、注入故障、PM 清潔、解除 hold。
 
     poetry run streamlit run services/dashboard/app.py
 （scripts/fab.py 會一起啟動。）所有機台、批號、片號與數值都是展示資料。
@@ -25,6 +25,7 @@ REFRESH = float(os.environ.get("FAB_REFRESH_SECONDS", "2"))
 
 # 圖表顏色：單一系列用藍色，管制界限用灰色，FDC 判異用狀態色（一定搭配形狀與文字，不只靠顏色）
 SERIES = "#257de0"
+SERIES_2 = "#f47230"  # 第二個類別色：R2R 圖上「沒有 R2R」的估計值
 LIMIT = "#8a8a8a"
 CRITICAL = "#dc3c3d"
 WARNING = "#fbb315"
@@ -41,7 +42,7 @@ def live():
 
 
 def client():
-    return FabClient(token=os.environ.get("MES_SERVICE_TOKEN", ""))
+    return FabClient(token=os.environ.get("MES_SERVICE_TOKEN", ""), r2r_token=os.environ.get("R2R_SERVICE_TOKEN", ""))
 
 
 state, subscriber, classifications = live()
@@ -122,6 +123,16 @@ with st.sidebar:
         except FabError as error:
             st.error(str(error))
 
+    st.subheader("PM 清潔")
+    chamber = st.selectbox("Chamber", ["PM1", "PM2"])
+    st.caption("chamber 蝕刻速率回到基準，同時重設 R2R 控制器（下一批用配方的標稱蝕刻時間）")
+    if st.button("清潔並重設 R2R", width="stretch"):
+        try:
+            fab.maintenance(chamber)
+            st.success(f"{chamber} 已清潔，R2R 已重設")
+        except FabError as error:
+            st.error(str(error))
+
 
 # ---------- 主畫面（每幾秒自動更新） ----------
 
@@ -133,6 +144,7 @@ def service_row(snapshot, health):
         ("EAP", health["eap"]),
         ("FDC", status.get("fdc", {}).get("state") == "ONLINE"),
         ("良率監控", status.get("yield", {}).get("state") == "ONLINE"),
+        ("R2R", health.get("r2r") and status.get("r2r", {}).get("state") == "ONLINE"),
         ("MES", health["mes"]),
     ]
     for column, (name, ok) in zip(st.columns(len(services)), services):
@@ -234,6 +246,66 @@ def control_charts(measurements):
     st.caption("◆ ALARM：超出 3σ；▲ WARNING：趨勢規則（Western Electric）。灰色虛線是 FDC 用 Phase I 算出的 3σ 界限（第一次判異後才知道，FDC 只在事件裡帶界限）；每個配方一組界限。")
 
 
+def r2r_panel(series, resets, recommendations):
+    st.subheader("R2R：主蝕刻深度（ET-DEMO-A）")
+    threads = {key: points for key, points in series.items() if points}
+    if not threads:
+        st.caption("還沒有量測：主蝕刻（1100-MAIN-ETCH）每片量一次深度")
+        return
+    labels = ["有 R2R", "無 R2R（估計）", "超規"]
+    for column, (key, points) in zip(st.columns(len(threads)), sorted(threads.items(), key=lambda item: str(item[0]))):
+        chamber = key[1]
+        frame = pd.DataFrame(points)
+        frame["時間"] = frame["at"].map(short_time)
+        long = pd.concat([
+            frame.assign(系列=lambda f: f["oos"].map({True: labels[2], False: labels[0]}), 深度=frame["value"], 線=labels[0]),
+            frame.assign(系列=labels[1], 深度=frame["openLoop"], 線=labels[1]),
+        ], ignore_index=True)
+        x = alt.X("n:Q", title=f"{chamber} 第幾片", axis=alt.Axis(tickMinStep=1))
+        y = alt.Y("深度:Q", title="蝕刻深度 (nm)", scale=alt.Scale(zero=False))
+        # 線用固定顏色各畫一條，不和點共用顏色 scale（共用的話圖例會混在一起）
+        lines = [alt.Chart(long[long["線"] == name]).mark_line(strokeWidth=2, color=color).encode(x=x, y=y)
+                 for name, color in ((labels[0], SERIES), (labels[1], SERIES_2))]
+        marks = alt.Chart(long).mark_point(filled=True, size=60, stroke="white", strokeWidth=1).encode(
+            x=x, y=y,
+            color=alt.Color("系列:N", scale=alt.Scale(domain=labels, range=[SERIES, SERIES_2, CRITICAL]),
+                            legend=alt.Legend(orient="bottom", title=None)),
+            shape=alt.Shape("系列:N", scale=alt.Scale(domain=labels, range=["circle", "square", "diamond"]),
+                            legend=alt.Legend(orient="bottom", title=None)),
+            tooltip=[alt.Tooltip("waferId:N", title="晶圓"), alt.Tooltip("系列:N"), alt.Tooltip("深度:Q", format=".1f"),
+                     alt.Tooltip("etchTimeS:Q", title="蝕刻時間 (s)", format=".2f"),
+                     alt.Tooltip("nextEtchTimeS:Q", title="下一批建議 (s)", format=".2f"),
+                     alt.Tooltip("bias:Q", title="估計偏差 (nm)", format=".1f"), alt.Tooltip("時間:N")])
+        spec = frame.iloc[-1]
+        rules = alt.Chart(pd.DataFrame([{"y": spec["target"], "名稱": "目標"}, {"y": spec["lsl"], "名稱": "LSL"},
+                                        {"y": spec["usl"], "名稱": "USL"}])).mark_rule(color=LIMIT, strokeWidth=1).encode(
+            y="y:Q", strokeDash=alt.StrokeDash("名稱:N", scale=alt.Scale(domain=["目標", "LSL", "USL"], range=[[1, 0], [4, 3], [4, 3]]),
+                                               legend=None), tooltip=["名稱:N", alt.Tooltip("y:Q", title="nm")])
+        layers = [rules, *lines, marks]
+        reset_marks = pd.DataFrame(resets.get(key, []))
+        if not reset_marks.empty:
+            reset_marks["x"] = reset_marks["after"] + 0.5
+            layers.append(alt.Chart(reset_marks).mark_rule(color=LIMIT, strokeDash=[2, 2]).encode(
+                x="x:Q", tooltip=[alt.Tooltip("reason:N", title="重設")]))
+        column.altair_chart(alt.layer(*layers).properties(height=240), width="stretch")
+        etch = alt.Chart(frame).mark_line(color=SERIES, strokeWidth=2, interpolate="step-after").encode(
+            x=alt.X("n:Q", title=None, axis=alt.Axis(tickMinStep=1)),
+            y=alt.Y("etchTimeS:Q", title="蝕刻時間 (s)", scale=alt.Scale(zero=False, padding=8),
+                    axis=alt.Axis(format=".1f", tickCount=3)),
+            tooltip=[alt.Tooltip("lotId:N", title="批號"), alt.Tooltip("etchTimeS:Q", title="蝕刻時間 (s)", format=".2f")])
+        column.altair_chart(etch.properties(height=110), width="stretch")
+    st.caption("灰色實線是目標 500 nm，虛線是規格 480–520 nm；◆ 超出規格（R2R 要求 hold）。橘色是同一片在標稱蝕刻時間下的估計深度"
+               "（用模型增益換算，不是量測），看得出 chamber 老化讓深度慢慢變淺。下方是每片實際用的蝕刻時間，每批 track-in 時由 R2R 決定；"
+               "灰色點線是 PM 清潔後重設控制器的位置。")
+    if recommendations:
+        with st.expander("R2R 給的配方參數（最近 5 次 track-in）"):
+            st.dataframe(pd.DataFrame([{
+                "時間": short_time(r["at"]), "批號": r["lotId"], "站點": r.get("operation") or "",
+                **{name: value for name, value in r["parameters"].items()},
+                "碰到上下限": "、".join(t["chamber"] for t in r["threads"] if t.get("saturated")) or "",
+            } for r in reversed(recommendations[-5:])]), hide_index=True, width="stretch")
+
+
 def wafer_maps(maps):
     st.subheader("晶圓圖（EAP Stream 12）與 CNN 分類")
     if not maps:
@@ -254,7 +326,7 @@ def wafer_maps(maps):
 
 
 def alarm_feed(alarms, feed):
-    st.subheader("FDC／良率警報")
+    st.subheader("FDC／良率／R2R 警報")
     if alarms:
         table = pd.DataFrame([{
             "時間": short_time(a["at"]), "來源": a["source"],
@@ -308,6 +380,7 @@ def dashboard():
     left, right = st.columns([3, 2])
     with left:
         control_charts(snapshot["measurements"])
+        r2r_panel(snapshot["r2r"], snapshot["r2rResets"], snapshot["recommendations"])
         wafer_maps(snapshot["maps"])
     with right:
         holds_panel(lots)
@@ -316,5 +389,5 @@ def dashboard():
 
 
 st.title("模擬晶圓廠")
-st.caption("機台 → EAP → FDC／良率監控 → MES hold → EAP 暫停機台。全部是展示資料。")
+st.caption("機台 → EAP → FDC／良率監控／R2R → MES hold → EAP 暫停機台；track-in 時 R2R 調整蝕刻時間。全部是展示資料。")
 dashboard()

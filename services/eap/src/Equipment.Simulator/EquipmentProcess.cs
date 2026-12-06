@@ -21,14 +21,20 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
 
     private string? fault;
     private int driftedWafers;
+    /// <summary>這一批的 process job 帶的配方參數（R2R 調整的蝕刻時間）；沒有時用配方的標稱值。</summary>
+    private IReadOnlyDictionary<string, double> runParameters = new Dictionary<string, double>();
     private Lock gate => handler.State.Sync;
 
     public EtchRun? Run { get; private set; }
     private EquipmentState State => handler.State;
 
+    /// <summary>蝕刻深度模型（chamber 速率、老化、PM 清潔）。</summary>
+    public EtchModel Etch { get; } = new();
+
     /// <summary>
     /// 展示用故障：jam（手臂拿著晶圓停住）、measurement（chamber 壓力回報 45 mTorr）、
-    /// drift（壓力每片慢慢往上偏，還沒超過規格前就該被 FDC 的趨勢規則抓到）、null 清除。
+    /// drift（壓力每片慢慢往上偏，還沒超過規格前就該被 FDC 的趨勢規則抓到）、
+    /// etch-rate（PM1 蝕刻速率掉 7%，壓力正常，只有量測深度看得出來）、null 清除。
     /// </summary>
     public string? Fault
     {
@@ -140,6 +146,7 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
                 throw new InvalidOperationException($"Cannot start while {State.ProcessState}");
             var carrier = State.LoadPort.Carrier is { ReadyToProcess: true } ready ? ready : null;
             Run = EtchRun.Create(lotId, now, waferIds, slots ?? carrier?.OccupiedSlots);
+            runParameters = new Dictionary<string, double>();
             State.LotId = lotId;
             State.CurrentPpid = ppid;
             var messages = new List<SecsMessage?> { handler.EventReport(Ceid.ProcessStarted) };
@@ -262,6 +269,15 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
                 data[Dvid.MeasurementUnit] = A(PressureUnit);
                 messages.Add(handler.EventReport(Ceid.MeasurementCollected, data));
                 messages.Add(handler.EventReport(Ceid.SubstrateProcessingChanged, data));
+                // integrated metrology：量蝕刻深度，連同實際用的蝕刻時間回報（R2R 用）。配方沒有 etchTimeS 時不量。
+                if (EtchTimeFor(finished.Chamber) is { } etchTime)
+                {
+                    var metrology = Substrate(finished.WaferId, finished.Slot, finished.Chamber);
+                    metrology[Dvid.MeasurementValue] = F4((float)Etch.Process(finished.WaferId, finished.Chamber, State.CurrentPpid, etchTime, fault));
+                    metrology[Dvid.MeasurementUnit] = A(EtchModel.Unit);
+                    metrology[Dvid.EtchTime] = F4((float)etchTime);
+                    messages.Add(handler.EventReport(Ceid.MetrologyCollected, metrology));
+                }
             }
             foreach (var move in moves)
             {
@@ -293,6 +309,18 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
             }
             return Sent(messages);
         }
+    }
+
+    /// <summary>這一批在某個 chamber 的蝕刻時間：process job 的 {chamber}.EtchTimeS，否則配方的 etchTimeS。</summary>
+    private double? EtchTimeFor(string chamber) =>
+        runParameters.TryGetValue(RecipeParameter.EtchTime(chamber), out var tuned) ? tuned
+        : State.Recipes.TryGetValue(State.CurrentPpid, out var body) ? Recipes.EtchTime(body) : null;
+
+    /// <summary>展示用：PM 清潔，chamber 的蝕刻速率回到基準。未知的 chamber 回傳 false。</summary>
+    public bool CleanChamber(string chamber)
+    {
+        lock (gate)
+            return Etch.Clean(chamber);
     }
 
     /// <summary>手臂拿著晶圓且故障為 jam 時發出 ROBOT_WAFER_JAM；故障解除後清除並回到 Executing。</summary>

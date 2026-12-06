@@ -87,3 +87,18 @@ def test_unknown_fault_is_rejected_before_calling():
     with pytest.raises(FabError):
         fab.fault("meltdown")
     assert fab.calls == []
+
+
+def test_maintenance_cleans_the_chamber_then_resets_r2r():
+    calls = []
+
+    class Recorder(FabClient):
+        def _call(self, method, url, body=None, auth=False):
+            calls.append((method, url.split("/", 3)[3], body, auth))
+            return {"reset": ["ETCH-DEMO-01/PM1/ET-DEMO-A"]}
+
+    Recorder(token="m" * 32, r2r_token="r" * 32).maintenance("PM1")
+    assert calls == [
+        ("POST", "maintenance", {"chamber": "PM1"}, False),
+        ("POST", "threads/reset", {"equipmentId": "ETCH-DEMO-01", "chamber": "PM1", "reason": "PM clean"}, "r" * 32),
+    ]

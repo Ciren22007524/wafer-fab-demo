@@ -11,11 +11,12 @@
 | 路徑 | 內容 | 狀態 |
 | --- | --- | --- |
 | `services/defect-inspection` | 晶圓圖檢視 app、CNN 缺陷形狀分類（WM-811K） | ✅ 已完成入門版 |
-| `services/eap` | 模擬蝕刻機與 EAP：SECS/GEM、E87 載具、E90 晶圓追蹤、E40／E94 工作、Stream 12 晶圓圖 | ✅ 已完成，59 個測試 |
+| `services/eap` | 模擬蝕刻機與 EAP：SECS/GEM、E87 載具、E90 晶圓追蹤、E40／E94 工作、Stream 12 晶圓圖 | ✅ 已完成，62 個測試 |
 | `services/fdc` | 即時 SPC 管制圖（訂閱 EAP 事件、異常要求 hold）、SECOM 上的 PCA 異常偵測（AUC 0.56，負面結果與原因見 README） | ✅ 已完成，29 個測試；LAM 資料待做 |
-| `services/mes` | 批次、路線、過站、hold／release、履歷；FDC／良率 hold → EAP PAUSE 的閉環（SQLite、outbox） | ✅ 已完成，35 個測試 |
+| `services/mes` | 批次、路線、過站、hold／release、履歷；FDC／良率 hold → EAP PAUSE 的閉環（SQLite、outbox） | ✅ 已完成，39 個測試 |
 | `services/analytics` | WM-811K 上形狀 × 批 × 產品的良率分析、共通性分析（模擬機台履歷驗證）、即時晶圓圖監控（chamber 連續同形狀 → hold） | ✅ 已完成，23 個測試 |
-| `services/dashboard`、`scripts/fab.py` | 一鍵啟動整座模擬廠（7 個服務）；儀表板：服務狀態、機台、批次與 hold、FDC 管制圖、晶圓圖與 CNN 分類，可開工、注入故障、解除 hold | ✅ 已完成，16 個測試 |
+| `services/r2r` | 蝕刻深度的 run-to-run 控制：每個 chamber 一個 EWMA 控制器，track-in 時經 MES → EAP 用 S16F11 調整蝕刻時間，深度超規 → hold | ✅ 已完成，12 個測試 |
+| `services/dashboard`、`scripts/fab.py` | 一鍵啟動整座模擬廠（8 個服務）；儀表板：服務狀態、機台、批次與 hold、FDC 管制圖、晶圓圖與 CNN 分類、R2R 深度圖，可開工、注入故障、PM 清潔、解除 hold | ✅ 已完成，19 個測試 |
 
 ## 技術棧
 
@@ -28,6 +29,7 @@
 | 缺陷檢查 | Python 3.12 | PyTorch、scikit-learn、pandas |
 | FDC | Python 3.12 | scikit-learn、paho-mqtt、pytest（測試用 amqtt broker） |
 | 良率分析 | Python 3.12 | pandas、SciPy、PyTorch、paho-mqtt |
+| R2R | Python 3.12 | paho-mqtt、標準函式庫 HTTP 伺服器 |
 | 檢視畫面、儀表板 | Python 3.12 | Streamlit、Altair |
 | 訊息 | MQTT（Mosquitto） | |
 | 部署 | Docker Compose、GitHub Actions | |
@@ -45,6 +47,7 @@ flowchart LR
   FDC["FDC<br/>感測器異常偵測"]
   AN["analytics<br/>良率分析"]
   MES["MES<br/>批次 · hold / release"]
+  R2R["R2R<br/>EWMA 蝕刻時間控制"]
 
   TOOL <-- "HSMS" --> EAP
   EAP -- "S12 晶圓圖（JSON）" --> DI
@@ -54,7 +57,10 @@ flowchart LR
   FDC -- "HOLD_LOT" --> MES
   EAP -- "WAFER_MAP" --> AN
   AN -- "HOLD_LOT（chamber 連續同形狀）" --> MES
-  MES -- "track-in · PAUSE / RESUME" --> EAP
+  EAP -- "METROLOGY（蝕刻深度）" --> R2R
+  R2R -- "HOLD_LOT（深度超規）" --> MES
+  MES -- "track-in 前取蝕刻時間" --> R2R
+  MES -- "track-in（配方參數）· PAUSE / RESUME" --> EAP
 ```
 
 各模組的公開資料集彼此不是同一批晶圓（例如 SECOM 的感測器資料和 WM-811K 的晶圓圖沒有對應關係），
@@ -76,9 +82,9 @@ poetry install
 poetry run python scripts/fab.py --fresh
 ```
 
-依序建置並啟動 broker、模擬機台、EAP、FDC、良率監控、MES、儀表板，每個就緒才啟動下一個（約 15 秒）。
-打開 <http://127.0.0.1:8501>，在左邊開工、注入故障（`drift` 給 FDC 抓、`focus-ring` 只有良率監控抓得到）、
-在畫面上解除 hold。Ctrl+C 全部停止。細節見 [dashboard README](services/dashboard/README.md)。
+依序建置並啟動 broker、模擬機台、EAP、FDC、良率監控、R2R、MES、儀表板，每個就緒才啟動下一個（約 15 秒）。
+打開 <http://127.0.0.1:8501>，在左邊開工、注入故障（`drift` 給 FDC 抓、`focus-ring` 只有良率監控抓得到、`etch-rate` 只有 R2R 抓得到）、
+在畫面上解除 hold、做 PM 清潔。Ctrl+C 全部停止。細節見 [dashboard README](services/dashboard/README.md)。
 
 ### 各模組
 
@@ -132,6 +138,14 @@ dotnet test
 ```
 
 五個服務怎麼啟動、展示腳本與實跑結果見 [MES README](services/mes/README.md)，API 見 [contracts/mes-api.md](contracts/mes-api.md)。
+
+R2R 用每片的蝕刻深度調整下一批每個 chamber 的蝕刻時間，補償 chamber 老化；PM2 不調整的話第四批就掉出規格：
+
+```sh
+poetry run pytest services/r2r/tests
+```
+
+設計、實測（`etch-rate` 故障、碰到調整上限、PM 清潔後恢復）見 [R2R README](services/r2r/README.md)，介面見 [contracts/r2r.md](contracts/r2r.md)。
 
 ## 資料夾
 

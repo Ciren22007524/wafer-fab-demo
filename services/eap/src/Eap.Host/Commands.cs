@@ -12,8 +12,8 @@ public static class GoldenRecipes
 {
     public static readonly IReadOnlyDictionary<string, string> Sha256 = new Dictionary<string, string>
     {
-        ["ET-DEMO-A"] = "e67fe9333aa7af048fdfa2b6c5dfa42eac30c8e83774e9315ce41848df19ea26",
-        ["ET-DEMO-B"] = "173879777ad9b4fd52fd0d8a3aec2871b1c295015b9cd6e9e68ba4b33c8e83a5",
+        ["ET-DEMO-A"] = "3666343e970587888aa4423060dd2cf7d49f01ee57629d89ca111be76d8890e1",
+        ["ET-DEMO-B"] = "b93eb95eff2b878804b45c3b17e9e9196e09a4a97a21b7b39eae3d896f771f50",
     };
 
     public static string Hash(string body) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
@@ -21,9 +21,11 @@ public static class GoldenRecipes
 
 /// <summary>
 /// 上層（MES）登記的批次：裝在哪個 FOUP（CarrierId）、片號依 slot 由小到大排列、用哪個配方。
-/// 實際開工在 START 時才送給機台。
+/// 實際開工在 START 時才送給機台。RecipeParameters 是 R2R 給的配方參數（例如 PM1.EtchTimeS），
+/// 建立 process job 時用 PRRECIPEMETHOD=2 帶給機台；沒有時只給配方名稱。
 /// </summary>
-public sealed record LotPlan(string LotId, string Ppid, IReadOnlyList<string> WaferIds, string CarrierId);
+public sealed record LotPlan(string LotId, string Ppid, IReadOnlyList<string> WaferIds, string CarrierId,
+    IReadOnlyDictionary<string, double>? RecipeParameters = null);
 
 /// <summary>指令結果：HTTP 狀態碼、HCACK 與原因，供 monitor 顯示。</summary>
 public sealed record CommandResult(int Status, string? Error, byte? Hcack, string Reason)
@@ -72,11 +74,17 @@ public sealed class CommandService
             || lot.WaferIds.Any(id => id.Length is 0 or > 64) || lot.WaferIds.Distinct().Count() != lot.WaferIds.Count
             || !GoldenRecipes.Sha256.ContainsKey(lot.Ppid))
             return new(400, "invalid_lot", null, $"lotId, carrierId, 1 to {FoupSlots} distinct waferIds and a known ppid are required");
+        if (lot.RecipeParameters?.FirstOrDefault(p => p.Key.Length is 0 or > 64 || !double.IsFinite(p.Value)) is { Key: not null } bad)
+            return new(400, "invalid_recipe_parameter", null, $"recipe parameter '{bad.Key}' needs a 1 to 64 character name and a finite value");
         // 一個 FOUP 同時只屬於一個批次：重新登記時解除舊批次的綁定（FOUP 換批）。
         foreach (var other in lots.Values.Where(other => other.CarrierId == lot.CarrierId && other.LotId != lot.LotId).ToArray())
             lots.TryRemove(other.LotId, out _);
         lots[lot.LotId] = lot;
-        log.Event("eap.lot_registered", new() { ["lotId"] = lot.LotId, ["carrierId"] = lot.CarrierId, ["ppid"] = lot.Ppid });
+        log.Event("eap.lot_registered", new()
+        {
+            ["lotId"] = lot.LotId, ["carrierId"] = lot.CarrierId, ["ppid"] = lot.Ppid,
+            ["recipeParameters"] = lot.RecipeParameters is { Count: > 0 } p ? string.Join(", ", p.Select(kv => $"{kv.Key}={kv.Value}")) : null,
+        });
         return CommandResult.Ok();
     }
 
@@ -196,12 +204,15 @@ public sealed class CommandService
     {
         var processJob = ProcessJobId(lot.LotId);
         var controlJob = ControlJobId(lot.LotId);
+        var parameters = lot.RecipeParameters ?? new Dictionary<string, double>();
         using (var s16f12 = await link.SendAsync(new SecsMessage(16, 11, true)
         {
             Name = "PRJobCreateEnh",
-            // MF=13：material 以 carrier + slot 指定。PRRECIPEMETHOD=1：只給配方名稱。PRPROCESSSTART=true：自動開始。
+            // MF=13：material 以 carrier + slot 指定。PRRECIPEMETHOD=1：只給配方名稱；2：另外帶配方參數（R2R 的調整值）。
+            // PRPROCESSSTART=true：自動開始。
             SecsItem = L(U4(0), A(processJob), B(13), L(L(A(lot.CarrierId), L(dockedSlots.Select(slot => U1((byte)slot))))),
-                L(U1(1), A(lot.Ppid), L()), Boolean(true), L()),
+                L(U1((byte)(parameters.Count > 0 ? 2 : 1)), A(lot.Ppid), L(parameters.Select(p => L(A(p.Key), F8(p.Value))))),
+                Boolean(true), L()),
         }, cancellation))
         {
             var accepted = s16f12.SecsItem is { Format: SecsFormat.List, Count: 2 } body && body[1][0].FirstValue<bool>();

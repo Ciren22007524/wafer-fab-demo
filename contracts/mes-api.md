@@ -10,6 +10,8 @@ MES 管批次（一個 FOUP 一批）、路線、過站、hold／release 與履�
 | EAP → MES | MQTT `fab/+/+/events`（[eap-events.md](eap-events.md)） | `PROCESS_STARTED` → track-in，`PROCESS_COMPLETED` → track-out |
 | FDC → MES | MQTT `fab/+/+/fdc`（[fdc-events.md](fdc-events.md)） | `HOLD_LOT` → `FDC_OOC` hold，其他只記履歷 |
 | 良率監控 → MES | MQTT `fab/+/+/yield`（[yield-events.md](yield-events.md)） | `HOLD_LOT` → `YIELD_PATTERN` hold |
+| MES → R2R | R2R 的 HTTP `POST /recommendations`（[r2r.md](r2r.md)） | track-in 前取每個 chamber 的配方參數（啟動時給 `--r2r-url` 才啟用） |
+| R2R → MES | MQTT `fab/+/+/r2r`（[r2r.md](r2r.md)） | `HOLD_LOT` → `R2R_OOS` hold；`R2R_ALARM`、`R2R_WARNING` 記履歷 |
 
 所有批號、片號與數值都是展示資料。
 
@@ -42,7 +44,7 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
 | POST | `/lots` | `{lotId, carrierId, waferCount 或 waferIds, product?, routeId?}`；新建 201，同內容重送 200 | 400 `invalid_lot`、409 `lot_exists`、`carrier_in_use` |
 | GET | `/lots?state=`、`/lots/{lotId}` | 批次、目前站別、`activeHolds` | 404 `unknown_lot` |
 | GET | `/lots/{lotId}/history` | 履歷（依時間） | |
-| POST | `/lots/{lotId}/track-in` | 登記給 EAP 並開工，成功才記 track-in | 409 `not_waiting`、`lot_on_hold`、`eap_rejected`（附 EAP 回覆）；502 EAP 連不上 |
+| POST | `/lots/{lotId}/track-in` | 向 R2R 取參數（有設定時）、登記給 EAP（含 `recipeParameters`）並開工，成功才記 track-in | 409 `not_waiting`、`lot_on_hold`、`eap_rejected`（附 EAP 回覆）；502 EAP 連不上 |
 | GET／POST | `/lots/{lotId}/holds` | 列出／新增 hold `{reasonCode, comment?, waferId?}` | 409 `lot_completed` |
 | POST | `/lots/{lotId}/holds/{holdId}/release` | `{releasedBy, comment?}`；已解除的再送一次回原紀錄 | 400 `invalid_release`、404 `unknown_hold` |
 | GET | `/outbox?status=` | 要送給 EAP 的指令與狀態（`PENDING`、`DONE`、`FAILED`） | |
@@ -68,5 +70,7 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
   已經有時只記履歷。同一段異常會連續好幾片 ALARM，這樣只 hold 一次；解除後再 ALARM 就是新的 hold。
 - 良率事件帶 `action: HOLD_LOT`：同樣的規則，原因是 `YIELD_PATTERN`（`refId` = `yieldEventId`、source `YIELD`）。
   兩種原因各自判斷：FDC hold 還在時，良率監控的 hold 照樣建立，工程師要分別確認（壓力問題和晶圓圖上的問題不一定是同一件事）。
+- R2R 事件帶 `action: HOLD_LOT`（深度超規，同一批同一個 chamber 只會要求一次）：同樣的規則，原因是 `R2R_OOS`
+  （`refId` = `r2rEventId`、source `R2R`）。沒有 `action` 的 `R2R_ALARM`、`R2R_WARNING` 只記履歷。
 - 加工中的批次出現第一筆有效 hold 時要求 EAP PAUSE；最後一筆 hold 解除、且之前要求過 PAUSE 時要求 RESUME。
 - 工程師 hold（`POST /lots/{lotId}/holds`）、FDC hold、良率 hold 可以同時存在，要全部解除才會 RESUME。

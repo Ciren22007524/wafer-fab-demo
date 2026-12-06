@@ -1,0 +1,251 @@
+"""R2R 服務：訂閱 EAP 的 METROLOGY 事件更新控制器，track-in 前由 MES 用 HTTP 取得下一批的配方參數。
+
+    set R2R_SERVICE_TOKEN=...（至少 32 字元）
+    poetry run python services/r2r/r2r_service.py --broker localhost:1883 --http 127.0.0.1:8087 --state output/r2r-state.json
+
+- 訂閱 fab/+/+/events（QoS 1，固定 client id、clean_session=False：停機期間的量測 broker 會保留，重連後補收）。
+- 發布到 fab/{area}/{equipmentId}/r2r（QoS 1）：R2R_UPDATE、R2R_ALARM（深度超出規格，帶 HOLD_LOT）、
+  R2R_WARNING、R2R_RECOMMENDATION、R2R_RESET，格式見 contracts/r2r.md。
+- 在線狀態發布在 fab/r2r/status（retained，異常斷線時由 Last Will 代發 OFFLINE）。
+- HTTP（Bearer token，/health 除外）：POST /recommendations、GET /threads、POST /threads/reset。
+- 控制器狀態存在 --state 檔，重新啟動後接著用。
+"""
+import argparse
+import hmac
+import json
+import os
+import signal
+import sys
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import paho.mqtt.client as mqtt
+
+from controller import R2rEngine, utc_now
+
+EVENTS_TOPIC = "fab/+/+/events"
+STATUS_TOPIC = "fab/r2r/status"
+CLIENT_ID = "r2r-service"
+DEFAULT_AREA = "etch"
+MAX_BODY = 64 * 1024
+
+
+class R2rService:
+    def __init__(self, host, port, engine, token, http_address=("127.0.0.1", 8087), log_file=None,
+                 client_id=CLIENT_ID, echo=print):
+        if len(token) < 32:
+            raise ValueError("R2R service token must contain at least 32 characters")
+        self.engine = engine
+        self.token = token
+        self.echo = echo
+        self.lock = threading.Lock()
+        self.log_file = Path(log_file) if log_file else None
+        if self.log_file:
+            self.log_file.parent.mkdir(parents=True, exist_ok=True)
+        self.areas = {}
+        self.connected = threading.Event()
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=False)
+        self.client.will_set(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)
+        self.client.on_connect = self._on_connect
+        self.client.on_disconnect = lambda *_: self.connected.clear()
+        self.client.on_message = self._on_message
+        self.client.reconnect_delay_set(min_delay=1, max_delay=30)
+        self.host, self.port = host, port
+        self.http = ThreadingHTTPServer(http_address, self._handler())
+        self.http.daemon_threads = True
+
+    @staticmethod
+    def _status(state):
+        return json.dumps({"state": state, "service": "r2r", "at": utc_now()})
+
+    # ─────────────────────────── MQTT ───────────────────────────
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            self.echo(f"無法連上 broker：{reason_code}")
+            return
+        client.publish(STATUS_TOPIC, self._status("ONLINE"), qos=1, retain=True)
+        client.subscribe(EVENTS_TOPIC, qos=1)
+        self.connected.set()
+        self.echo(f"已連上 broker，訂閱 {EVENTS_TOPIC}")
+
+    def _on_message(self, client, userdata, message):
+        parts = message.topic.split("/")
+        if len(parts) != 4 or parts[0] != "fab" or parts[3] != "events":
+            return
+        try:
+            event = json.loads(message.payload)
+        except (ValueError, UnicodeDecodeError):
+            self.echo(f"略過無法解析的訊息：{message.topic}")
+            return
+        if isinstance(event, dict) and event.get("equipmentId"):
+            self.areas[event["equipmentId"]] = parts[1]
+        with self.lock:
+            out = self.engine.handle(event)
+        self.publish(out)
+
+    def publish(self, events):
+        for out in events:
+            area = self.areas.get(out.get("equipmentId"), DEFAULT_AREA)
+            payload = json.dumps(out, ensure_ascii=False)
+            self.client.publish(f"fab/{area}/{out['equipmentId']}/r2r", payload, qos=1)
+            if self.log_file:
+                with self.log_file.open("a", encoding="utf-8") as f:
+                    f.write(payload + "\n")
+            if out["kind"] != "R2R_UPDATE":
+                self.echo(describe(out))
+
+    # ─────────────────────────── HTTP ───────────────────────────
+
+    def _handler(self):
+        service = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _reply(self, status, body):
+                data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _authorized(self):
+                supplied = self.headers.get("Authorization", "").encode("utf-8")
+                if hmac.compare_digest(supplied, f"Bearer {service.token}".encode("utf-8")):
+                    return True
+                self._reply(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+                return False
+
+            def _read_chunked(self):
+                data = b""
+                while True:
+                    size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                    if size == 0:
+                        self.rfile.readline()  # 最後一個 chunk 後的空行
+                        return data
+                    data += self.rfile.read(size)
+                    self.rfile.readline()
+                    if len(data) > MAX_BODY:
+                        raise ValueError("body too large")
+
+            def _body(self):
+                # .NET 的 JsonContent 用 chunked 傳送、沒有 Content-Length，兩種都要能讀
+                if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                    raw = self._read_chunked()
+                else:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if length > MAX_BODY:
+                        raise ValueError("body too large")
+                    raw = self.rfile.read(length)
+                body = json.loads(raw or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError("body must be a JSON object")
+                return body
+
+            def do_GET(self):
+                if self.path == "/health":
+                    return self._reply(HTTPStatus.OK, {"service": "r2r", "mqtt": service.connected.is_set(),
+                                                       **service.engine.counts})
+                if not self._authorized():
+                    return
+                if self.path == "/threads":
+                    with service.lock:
+                        return self._reply(HTTPStatus.OK, service.engine.snapshot())
+                self._reply(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+            def do_POST(self):
+                if not self._authorized():
+                    return
+                try:
+                    body = self._body()
+                except ValueError as error:
+                    return self._reply(HTTPStatus.BAD_REQUEST, {"error": "invalid_json", "reason": str(error)})
+                if self.path == "/recommendations":
+                    lot_id, equipment_id, ppid = body.get("lotId"), body.get("equipmentId"), body.get("ppid")
+                    if not all(isinstance(v, str) and v for v in (lot_id, equipment_id, ppid)):
+                        return self._reply(HTTPStatus.BAD_REQUEST, {"error": "invalid_request",
+                                                                    "reason": "lotId, equipmentId and ppid are required"})
+                    with service.lock:
+                        response, events = service.engine.recommend(lot_id, equipment_id, ppid, body.get("operation"))
+                    service.publish(events)
+                    return self._reply(HTTPStatus.OK, response)
+                if self.path == "/threads/reset":
+                    equipment_id, chamber = body.get("equipmentId"), body.get("chamber")
+                    if not all(isinstance(v, str) and v for v in (equipment_id, chamber)):
+                        return self._reply(HTTPStatus.BAD_REQUEST, {"error": "invalid_request",
+                                                                    "reason": "equipmentId and chamber are required"})
+                    with service.lock:
+                        reset, events = service.engine.reset(equipment_id, chamber, body.get("ppid"), body.get("reason"))
+                    service.publish(events)
+                    return self._reply(HTTPStatus.OK, {"reset": reset})
+                self._reply(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+        return Handler
+
+    # ─────────────────────────── 啟停 ───────────────────────────
+
+    def start(self):
+        self.client.connect_async(self.host, self.port, keepalive=30)
+        self.client.loop_start()
+        threading.Thread(target=self.http.serve_forever, name="r2r-http", daemon=True).start()
+
+    def stop(self):
+        self.http.shutdown()
+        self.http.server_close()
+        info = self.client.publish(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)
+        info.wait_for_publish(timeout=5)
+        self.client.disconnect()
+        self.client.loop_stop()
+
+
+def describe(out):
+    kind = out["kind"]
+    if kind == "R2R_RECOMMENDATION":
+        values = "、".join(f"{k}={v}" for k, v in out["parameters"].items())
+        return f"[建議] {out['lotId']} {out['ppid']} {values}"
+    if kind == "R2R_RESET":
+        return f"[重設] {out['equipmentId']} {out['chamber']} {out['ppid']}（{out['reason']}）→ {out['nextEtchTimeS']} s"
+    action = f" → {out['action']} {out['lotId']}" if out.get("action") else ""
+    value = f" {out['value']} {out.get('unit', '')}" if out.get("value") is not None else ""
+    return f"[{out['severity']}] {out['equipmentId']} {out.get('chamber')} {out.get('waferId') or out.get('lotId')}{value} {out.get('reason', '')}{action}"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="R2R：EWMA 調整下一批的蝕刻時間")
+    parser.add_argument("--broker", default="localhost:1883", help="MQTT broker，host:port")
+    parser.add_argument("--http", default="127.0.0.1:8087", help="HTTP 綁定位址，host:port")
+    parser.add_argument("--state", default="output/r2r-state.json", help="控制器狀態檔")
+    parser.add_argument("--log", help="R2R 事件另外附加到這個 JSONL 檔")
+    args = parser.parse_args(argv)
+    token = os.environ.get("R2R_SERVICE_TOKEN", "")
+    if len(token) < 32:
+        print("需要設定 R2R_SERVICE_TOKEN（至少 32 字元）", file=sys.stderr)
+        return 2
+    host, _, port = args.broker.rpartition(":")
+    http_host, _, http_port = args.http.rpartition(":")
+    service = R2rService(host or "localhost", int(port), R2rEngine(state_file=args.state), token,
+                         (http_host or "127.0.0.1", int(http_port)), args.log)
+
+    done = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: done.set())
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, lambda *_: done.set())
+    service.start()
+    print(f"R2R HTTP http://{args.http}，狀態檔 {args.state}")
+    try:
+        # Windows 上沒有逾時的 wait 收不到 Ctrl+C，所以分段等
+        while not done.wait(0.5):
+            pass
+    finally:
+        service.stop()
+        print(json.dumps(service.engine.snapshot()["counts"], ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -107,3 +107,39 @@ def test_jsonl_tail_reads_only_complete_new_lines(tmp_path):
     assert tail.read() == [{"a": 2}]
     path.write_bytes(b'{"a":3}\n')  # 檔案重建
     assert tail.read() == [{"a": 3}]
+
+
+def r2r(event_id, kind, **fields):
+    return f"fab/etch/{EQ}/r2r", json.dumps({"r2rEventId": event_id, "kind": kind, "equipmentId": EQ, "chamber": "PM1",
+                                             "ppid": "ET-DEMO-A", "detectedAt": "2026-12-06T10:01:00Z", **fields})
+
+
+def test_r2r_updates_build_a_series_marked_with_alarms_resets_and_recommendations():
+    state = FabState()
+    spec = {"lsl": 480, "target": 500, "usl": 520}
+    state.apply(*r2r("u1", "R2R_UPDATE", lotId="LOT-1", waferId="LOT-1-01", value=497.0, openLoopValue=497.0,
+                     etchTimeS=50, nextEtchTimeS=50.09, bias=-0.9, spec=spec, severity="INFO"))
+    state.apply(*r2r("u2", "R2R_UPDATE", lotId="LOT-1", waferId="LOT-1-03", value=463.0, openLoopValue=463.0,
+                     etchTimeS=50, nextEtchTimeS=51.2, bias=-11.7, spec=spec, severity="INFO"))
+    state.apply(*r2r("u2", "R2R_UPDATE", lotId="LOT-1", waferId="LOT-1-03", value=463.0, spec=spec))  # 重送
+    state.apply(*r2r("a1", "R2R_ALARM", lotId="LOT-1", waferId="LOT-1-03", value=463.0, unit="nm", parameter="etchDepth",
+                     reason="etch depth below spec", action="HOLD_LOT", severity="ALARM", spec=spec))
+    state.apply(*r2r("r1", "R2R_RESET", reason="PM clean", nextEtchTimeS=50.0, severity="INFO"))
+    state.apply(f"fab/etch/{EQ}/r2r", json.dumps({"r2rEventId": "c1", "kind": "R2R_RECOMMENDATION", "equipmentId": EQ,
+                                                 "lotId": "LOT-2", "ppid": "ET-DEMO-A", "parameters": {"PM1.EtchTimeS": 50.0},
+                                                 "threads": [{"chamber": "PM1", "saturated": False}]}))
+    snapshot = state.snapshot()
+    points = snapshot["r2r"][(EQ, "PM1", "ET-DEMO-A")]
+    assert [(p["n"], p["value"], p["oos"]) for p in points] == [(1, 497.0, False), (2, 463.0, True)]
+    assert points[1]["nextEtchTimeS"] == 51.2 and points[1]["target"] == 500
+    assert snapshot["r2rResets"][(EQ, "PM1", "ET-DEMO-A")][0]["after"] == 2
+    assert snapshot["recommendations"][0]["parameters"] == {"PM1.EtchTimeS": 50.0}
+    alarm = snapshot["alarms"][-1]
+    assert (alarm["source"], alarm["action"], alarm["detail"]) == ("R2R", "HOLD_LOT", "etchDepth 463.0 nm etch depth below spec")
+    assert [f["kind"] for f in snapshot["feed"]] == ["R2R_RESET", "R2R_RECOMMENDATION"]
+
+
+def test_r2r_status_topic_maps_to_r2r():
+    state = FabState()
+    state.apply("fab/r2r/status", json.dumps({"state": "ONLINE", "service": "r2r"}))
+    assert state.snapshot()["status"]["r2r"]["state"] == "ONLINE"

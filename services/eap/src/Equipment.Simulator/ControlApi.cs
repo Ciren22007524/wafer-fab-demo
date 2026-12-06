@@ -7,8 +7,9 @@ namespace Equipment.Simulator;
 
 /// <summary>
 /// 展示用故障注入介面（真實機台與 EAP 都不會有此介面）。預設只綁 127.0.0.1:8084。
-/// POST /faults {"type":"jam|measurement|drift|focus-ring|disconnect|recipe-tamper|clear","seconds":15}
+/// POST /faults {"type":"jam|measurement|drift|focus-ring|etch-rate|disconnect|recipe-tamper|clear","seconds":15}
 /// POST /carriers {"carrierId":"FOUP-0001","slots":[1,2,3]}：模擬 AMHS 放上 FOUP；DELETE /carriers：取走。
+/// POST /maintenance {"chamber":"PM1"}：模擬 PM 清潔，chamber 的蝕刻速率回到基準。
 /// </summary>
 public static class ControlApi
 {
@@ -16,6 +17,7 @@ public static class ControlApi
 
     public sealed record FaultRequest(string? Type, double? Seconds);
     public sealed record CarrierRequest(string? CarrierId, int[]? Slots);
+    public sealed record MaintenanceRequest(string? Chamber);
 
     public static WebApplication Create(EquipmentServer server, SecsLog log, string url, string[]? args = null)
     {
@@ -48,6 +50,11 @@ public static class ControlApi
                             accessStatus = EapEvent.Name(carrier.AccessStatus), occupiedSlots = carrier.OccupiedSlots,
                         } : null,
                     },
+                    chambers = EtchRun.Chambers.ToDictionary(c => c, c => new
+                    {
+                        wafersSinceClean = server.Process.Etch.WafersSinceClean(c),
+                        etchRateNmPerS = Math.Round(server.Process.Etch.Rate(c, server.Process.Fault), 3),
+                    }),
                     wafers = server.Process.Run?.Wafers.Select(w => new
                     {
                         id = w.Id, slot = w.Slot, stage = w.Stage.ToString(), chamber = w.Chamber,
@@ -83,12 +90,19 @@ public static class ControlApi
             }
             return Results.Json(new { ok = true, notice = Notice });
         });
+        app.MapPost("/maintenance", (MaintenanceRequest request) =>
+        {
+            if (request.Chamber is not { } chamber || !server.Process.CleanChamber(chamber))
+                return Results.Json(new { error = "unknown_chamber", allowed = EtchRun.Chambers }, statusCode: StatusCodes.Status400BadRequest);
+            log.Event("equipment.maintenance", new() { ["chamber"] = chamber, ["notice"] = Notice });
+            return Results.Json(new { ok = true, chamber, notice = Notice });
+        });
         app.MapPost("/faults", async (FaultRequest request) =>
         {
             var type = request.Type;
             switch (type)
             {
-                case "jam" or "measurement" or "drift" or "focus-ring":
+                case "jam" or "measurement" or "drift" or "focus-ring" or "etch-rate":
                     server.Process.Fault = type;
                     break;
                 case "recipe-tamper":
@@ -109,7 +123,7 @@ public static class ControlApi
                     }
                     break;
                 default:
-                    return Results.Json(new { error = "unknown_fault", allowed = new[] { "jam", "measurement", "drift", "focus-ring", "disconnect", "recipe-tamper", "clear" } },
+                    return Results.Json(new { error = "unknown_fault", allowed = new[] { "jam", "measurement", "drift", "focus-ring", "etch-rate", "disconnect", "recipe-tamper", "clear" } },
                         statusCode: StatusCodes.Status400BadRequest);
             }
             log.Event("equipment.fault", new() { ["type"] = type, ["notice"] = Notice });

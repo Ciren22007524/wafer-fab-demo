@@ -1,6 +1,7 @@
-"""儀表板的即時資料：訂閱 fab/#，把 EAP、FDC、良率事件整理成畫面要用的樣子。
+"""儀表板的即時資料：訂閱 fab/#，把 EAP、FDC、良率、R2R 事件整理成畫面要用的樣子。
 
 只看、不判斷：管制界限來自 FDC 事件裡的 limits，缺陷形狀來自良率監控的分類紀錄（JSONL），
+R2R 的「沒有 R2R 時」估計值與建議的蝕刻時間來自 R2R 事件，
 儀表板自己不重算，畫面和真正做判斷的服務才不會不一致。
 """
 import json
@@ -13,6 +14,7 @@ import paho.mqtt.client as mqtt
 SERVICE_TOPICS = {
     "fab/fdc/status": "fdc",
     "fab/yield/status": "yield",
+    "fab/r2r/status": "r2r",
 }
 FEED_KINDS = {
     "PROCESS_STARTED", "PROCESS_COMPLETED", "PROCESS_STATE", "ALARM_SET", "ALARM_CLEAR", "CONNECTION",
@@ -57,6 +59,10 @@ class FabState:
         self.max_maps = maps
         self.feed = deque(maxlen=feed)
         self.counts = defaultdict(int)
+        # R2R：每個「機台 × chamber × 配方」一串量測（R2R_UPDATE），重設的位置，最近的建議
+        self.r2r = defaultdict(lambda: deque(maxlen=self._points))
+        self.r2r_resets = defaultdict(list)
+        self.recommendations = deque(maxlen=20)
 
     # ---------- 收訊 ----------
 
@@ -76,6 +82,8 @@ class FabState:
                 self._fdc(event)
             elif topic.endswith("/yield"):
                 self._yield(event)
+            elif topic.endswith("/r2r"):
+                self._r2r(event)
 
     def _first_time(self, event_id):
         """重送（QoS 1、重連補收）的事件只算一次；沒有 ID 的照收。"""
@@ -167,6 +175,48 @@ class FabState:
             "detail": f"{event.get('pattern')} {window.get('hits')}/{window.get('size')} 片，信心 {event.get('confidence')}",
         })
 
+    def _r2r(self, event):
+        if not self._first_time(event.get("r2rEventId")):
+            return
+        self.counts["r2r"] += 1
+        kind = event.get("kind")
+        key = (event.get("equipmentId"), event.get("chamber"), event.get("ppid"))
+        series = self.r2r[key]
+        spec = event.get("spec") or {}
+        if kind == "R2R_UPDATE":
+            series.append({
+                "n": (series[-1]["n"] + 1) if series else 1, "at": event.get("detectedAt"),
+                "equipmentId": key[0], "chamber": key[1], "ppid": key[2], "lotId": event.get("lotId"),
+                "waferId": event.get("waferId"), "value": event.get("value"), "openLoop": event.get("openLoopValue"),
+                "etchTimeS": event.get("etchTimeS"), "nextEtchTimeS": event.get("nextEtchTimeS"), "bias": event.get("bias"),
+                "target": spec.get("target"), "lsl": spec.get("lsl"), "usl": spec.get("usl"), "oos": False,
+            })
+        elif kind == "R2R_ALARM":
+            for point in reversed(series):
+                if point["waferId"] == event.get("waferId"):
+                    point["oos"] = True
+                    break
+        elif kind == "R2R_RESET":
+            self.r2r_resets[key].append({"after": series[-1]["n"] if series else 0, "at": event.get("detectedAt"),
+                                         "reason": event.get("reason")})
+        elif kind == "R2R_RECOMMENDATION":
+            self.recommendations.append({"at": event.get("detectedAt"), "lotId": event.get("lotId"), "ppid": event.get("ppid"),
+                                         "operation": event.get("operation"), "parameters": dict(event.get("parameters") or {}),
+                                         "threads": list(event.get("threads") or [])})
+        if kind in ("R2R_ALARM", "R2R_WARNING"):
+            value = f"{event.get('value')} {event.get('unit', '')} " if event.get("value") is not None else ""
+            self.alarms.append({
+                "at": event.get("detectedAt"), "source": "R2R", "kind": kind, "severity": event.get("severity"),
+                "equipmentId": key[0], "chamber": key[1], "lotId": event.get("lotId"), "waferId": event.get("waferId"),
+                "action": event.get("action"),
+                "detail": f"{event.get('parameter', '')} {value}{event.get('reason', '')}".strip(),
+            })
+        if kind in ("R2R_RECOMMENDATION", "R2R_RESET"):
+            detail = ("、".join(f"{k}={v}" for k, v in (event.get("parameters") or {}).items()) if kind == "R2R_RECOMMENDATION"
+                      else f"{key[1]} {event.get('reason')} → {event.get('nextEtchTimeS')} s")
+            self.feed.append({"at": event.get("detectedAt"), "source": "R2R", "kind": kind, "severity": "INFO",
+                              "lotId": event.get("lotId"), "waferId": None, "detail": detail})
+
     def classified(self, record):
         """良率監控的分類紀錄（WAFER_CLASSIFIED）：補上晶圓圖的形狀與信心。"""
         if record.get("kind") != "WAFER_CLASSIFIED":
@@ -188,6 +238,9 @@ class FabState:
                 "maps": [dict(m) for m in self.maps.values()],
                 "feed": [dict(f) for f in self.feed],
                 "counts": dict(self.counts),
+                "r2r": {key: [dict(p) for p in series] for key, series in self.r2r.items()},
+                "r2rResets": {key: [dict(r) for r in resets] for key, resets in self.r2r_resets.items()},
+                "recommendations": [dict(r) for r in self.recommendations],
             }
 
 

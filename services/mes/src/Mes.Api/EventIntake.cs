@@ -6,16 +6,17 @@ using MQTTnet.Protocol;
 namespace Mes.Api;
 
 /// <summary>
-/// 從 MQTT 收 EAP 事件（fab/+/+/events）、FDC 事件（fab/+/+/fdc）與良率監控事件（fab/+/+/yield），交給 <see cref="LotService"/>。
+/// 從 MQTT 收 EAP 事件（fab/+/+/events）、FDC 事件（fab/+/+/fdc）與良率監控事件（fab/+/+/yield）與 R2R 事件（fab/+/+/r2r），交給 <see cref="LotService"/>。
 /// 固定的 client id、clean session = false、QoS 1：MES 停機期間 broker 替它保留事件，重連後補收。
 /// 處理成功才回 PUBACK；處理失敗（例如資料庫錯誤）不回，主動斷線，重連後 broker 會重送。
-/// 重送不會重複套用：LotService 以 eventId／fdcEventId／yieldEventId 去重。
+/// 重送不會重複套用：LotService 以 eventId／fdcEventId／yieldEventId／r2rEventId 去重。
 /// </summary>
 public sealed class EventIntake(LotService lots, string host, int port, Action<string, Dictionary<string, object?>> log, string clientId = "mes")
 {
     public const string EventsTopic = "fab/+/+/events";
     public const string FdcTopic = "fab/+/+/fdc";
     public const string YieldTopic = "fab/+/+/yield";
+    public const string R2rTopic = "fab/+/+/r2r";
     private readonly IMqttClient client = new MqttClientFactory().CreateMqttClient();
 
     public bool Connected => client.IsConnected;
@@ -40,7 +41,8 @@ public sealed class EventIntake(LotService lots, string host, int port, Action<s
                     await client.SubscribeAsync(new MqttClientSubscribeOptionsBuilder()
                         .WithTopicFilter(EventsTopic, MqttQualityOfServiceLevel.AtLeastOnce)
                         .WithTopicFilter(FdcTopic, MqttQualityOfServiceLevel.AtLeastOnce)
-                        .WithTopicFilter(YieldTopic, MqttQualityOfServiceLevel.AtLeastOnce).Build(), cancellation);
+                        .WithTopicFilter(YieldTopic, MqttQualityOfServiceLevel.AtLeastOnce)
+                        .WithTopicFilter(R2rTopic, MqttQualityOfServiceLevel.AtLeastOnce).Build(), cancellation);
                     log("mes.mqtt_connected", new() { ["broker"] = $"{host}:{port}", ["sessionPresent"] = result.IsSessionPresent });
                     delay = TimeSpan.FromSeconds(1);
                 }
@@ -112,6 +114,16 @@ public sealed class EventIntake(LotService lots, string host, int port, Action<s
                 log("mes.yield", new() { ["lotId"] = Str(root, "lotId"), ["kind"] = yieldKind, ["action"] = Str(root, "action"), ["waferId"] = Str(root, "waferId") });
             return applied;
         }
+        // R2R：只有 R2R_ALARM（量測超出規格）帶 HOLD_LOT；R2R_UPDATE、R2R_RECOMMENDATION 是給畫面看的，不進 MES。
+        if (topic.EndsWith("/r2r", StringComparison.Ordinal) && Str(root, "r2rEventId") is { } r2rId && Str(root, "kind") is { } r2rKind
+            && r2rKind is "R2R_ALARM" or "R2R_WARNING")
+        {
+            var applied = lots.ApplyHoldSignal(new HoldSignal("R2R", LotService.R2rHoldReason, r2rId, r2rKind, Str(root, "action"),
+                Str(root, "lotId"), Str(root, "waferId"), Str(root, "equipmentId"), Str(root, "chamber"), SummarizeR2r(root)));
+            if (applied)
+                log("mes.r2r", new() { ["lotId"] = Str(root, "lotId"), ["kind"] = r2rKind, ["action"] = Str(root, "action"), ["waferId"] = Str(root, "waferId") });
+            return applied;
+        }
         return false;
     }
 
@@ -135,6 +147,26 @@ public sealed class EventIntake(LotService lots, string host, int port, Action<s
         }
         if (root.TryGetProperty("confidence", out var confidence) && confidence.ValueKind == JsonValueKind.Number)
             parts.Add("confidence " + confidence.GetDouble().ToString("0.00", CultureInfo.InvariantCulture));
+        return string.Join(" ", parts);
+    }
+
+    /// <summary>R2R 事件的一行摘要，例如「PM1 etchDepth 463.2 nm spec 480–520 etchTimeS 50」。</summary>
+    private static string SummarizeR2r(JsonElement root)
+    {
+        static string Number(JsonElement value) => value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture);
+        var parts = new List<string>();
+        foreach (var name in new[] { "chamber", "parameter" })
+            if (Str(root, name) is { } text)
+                parts.Add(text);
+        if (root.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.Number)
+            parts.Add(Number(value) + (Str(root, "unit") is { } unit ? " " + unit : ""));
+        if (root.TryGetProperty("spec", out var spec) && spec.ValueKind == JsonValueKind.Object
+            && spec.TryGetProperty("lsl", out var lsl) && spec.TryGetProperty("usl", out var usl))
+            parts.Add($"spec {Number(lsl)}–{Number(usl)}");
+        if (root.TryGetProperty("etchTimeS", out var etchTime) && etchTime.ValueKind == JsonValueKind.Number)
+            parts.Add($"etchTimeS {Number(etchTime)}");
+        if (Str(root, "reason") is { } reason)
+            parts.Add(reason);
         return string.Join(" ", parts);
     }
 

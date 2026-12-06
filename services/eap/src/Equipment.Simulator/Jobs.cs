@@ -11,6 +11,8 @@ public sealed class ProcessJob
     public required string CarrierId { get; init; }
     public required int[] Slots { get; init; }
     public required string Ppid { get; init; }
+    /// <summary>PRRECIPEMETHOD=2 帶的配方參數（RCPPARNM → 值），例如 PM1.EtchTimeS；沒有時為空。</summary>
+    public IReadOnlyDictionary<string, double> RecipeParameters { get; init; } = new Dictionary<string, double>();
     public ProcessJobState State { get; set; } = ProcessJobState.Queued;
     /// <summary>被哪個 control job 管理；還沒有時為 null。</summary>
     public string? ControlJobId { get; set; }
@@ -51,8 +53,9 @@ public sealed partial class EquipmentProcess
     }
 
     /// <summary>
-    /// S16F11 &lt;L DATAID PRJOBID MF &lt;L &lt;L CARRIERID &lt;L SLOTID...&gt;&gt;&gt; &lt;L PRRECIPEMETHOD RCPSPEC &lt;L&gt;&gt; PRPROCESSSTART &lt;L&gt;&gt;
+    /// S16F11 &lt;L DATAID PRJOBID MF &lt;L &lt;L CARRIERID &lt;L SLOTID...&gt;&gt;&gt; &lt;L PRRECIPEMETHOD RCPSPEC &lt;L &lt;L RCPPARNM RCPPARVAL&gt;...&gt;&gt; PRPROCESSSTART &lt;L&gt;&gt;
     /// → S16F12 &lt;L PRJOBID &lt;L ACKA &lt;L &lt;L ERRCODE ERRTEXT&gt;...&gt;&gt;&gt;。
+    /// PRRECIPEMETHOD 1 只給配方名稱；2 另外帶可調參數（目前只有 {chamber}.EtchTimeS，見 <see cref="RecipeParameter"/>）。
     /// </summary>
     private HandlerResult CreateProcessJob(SecsMessage message)
     {
@@ -79,13 +82,54 @@ public sealed partial class EquipmentProcess
             error = $"carrier {carrierId} is not verified or is already in access";
         else if (slots.Length == 0 || slots.Distinct().Count() != slots.Length || slots.Any(s => !carrier.OccupiedSlots.Contains(s)))
             error = "slots must be distinct occupied slots of the carrier";
+        var parameters = new Dictionary<string, double>();
+        error ??= ParseRecipeParameters(recipe, State.Recipes[ppid], parameters);
         if (error is not null)
             return ProcessJobReply(id, error);
 
-        var job = new ProcessJob { Id = id, CarrierId = carrierId, Slots = slots.Order().ToArray(), Ppid = ppid };
+        var job = new ProcessJob { Id = id, CarrierId = carrierId, Slots = slots.Order().ToArray(), Ppid = ppid, RecipeParameters = parameters };
         State.ProcessJobs[id] = job;
         Prune();
         return ProcessJobReply(id, null, Sent([JobEvent(job, null)]));
+    }
+
+    /// <summary>
+    /// 檢查 RCPSPEC 的方法與參數：方法 1 不能帶參數；方法 2 的每個參數必須是 {PM1|PM2}.EtchTimeS、數值、
+    /// 在配方 etchTimeS 的 ±10% 內。通過時填入 parameters 並回傳 null，否則回傳原因。
+    /// </summary>
+    private static string? ParseRecipeParameters(Item recipe, string body, Dictionary<string, double> parameters)
+    {
+        var method = recipe[0].Format == SecsFormat.U1 ? recipe[0].FirstValue<byte>() : (byte)0;
+        if (method is not (1 or 2))
+            return "PRRECIPEMETHOD must be 1 or 2";
+        if (recipe[2].Format != SecsFormat.List)
+            return "RCPPAR must be a list";
+        if (method == 1)
+            return recipe[2].Count == 0 ? null : "PRRECIPEMETHOD 1 takes no recipe parameters";
+        var nominal = Recipes.EtchTime(body);
+        foreach (var entry in recipe[2].Items)
+        {
+            if (entry is not { Format: SecsFormat.List, Count: 2 } || entry[0].Format != SecsFormat.ASCII)
+                return "each RCPPAR must be <L RCPPARNM RCPPARVAL>";
+            var name = entry[0].GetString();
+            double? value = entry[1].Format switch
+            {
+                SecsFormat.F4 => entry[1].FirstValue<float>(),
+                SecsFormat.F8 => entry[1].FirstValue<double>(),
+                _ => null,
+            };
+            var chamber = name.EndsWith(RecipeParameter.EtchTimeSuffix, StringComparison.Ordinal) ? name[..^RecipeParameter.EtchTimeSuffix.Length] : null;
+            if (chamber is null || !EtchRun.Chambers.Contains(chamber))
+                return $"unknown recipe parameter {name}";
+            if (value is not { } seconds || !double.IsFinite(seconds))
+                return $"{name} must be F4 or F8";
+            if (nominal is not { } etchTime)
+                return $"recipe has no etchTimeS to tune";
+            if (Math.Abs(seconds - etchTime) > etchTime * RecipeParameter.MaxDeviation + 1e-6)
+                return $"{name}={seconds:0.###} is outside {etchTime * (1 - RecipeParameter.MaxDeviation):0.###}–{etchTime * (1 + RecipeParameter.MaxDeviation):0.###}";
+            parameters[name] = Math.Round(seconds, 3);
+        }
+        return null;
     }
 
     private static HandlerResult ProcessJobReply(string id, string? error, List<SecsMessage>? after = null) =>
@@ -182,6 +226,7 @@ public sealed partial class EquipmentProcess
         var content = job.Slots.Select(slot => carrier.ContentMap?[slot - 1] is { SubstrateId.Length: > 0 } entry
             ? entry : (LotId: job.Id, SubstrateId: $"{carrier.Id}.{slot:00}")).ToArray();
         messages.AddRange(StartLot(content[0].LotId, job.Ppid, now, content.Select(c => c.SubstrateId).ToArray(), job.Slots));
+        runParameters = job.RecipeParameters;
         return messages;
     }
 

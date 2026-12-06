@@ -26,6 +26,8 @@ public sealed partial class LotService
     public const string FdcHoldReason = "FDC_OOC";
     /// <summary>良率監控：同一個 chamber 連續出現同一種缺陷形狀。</summary>
     public const string YieldHoldReason = "YIELD_PATTERN";
+    /// <summary>R2R：量測值（蝕刻深度）超出規格。</summary>
+    public const string R2rHoldReason = "R2R_OOS";
     /// <summary>已處理的 MQTT 訊息 ID 保留天數，超過就清掉（重送不會隔這麼久）。</summary>
     public static readonly TimeSpan ProcessedRetention = TimeSpan.FromDays(7);
 
@@ -386,10 +388,24 @@ public sealed partial class LotService
             """, ("$lot", lot.LotId), ("$command", command), ("$payload", payload), ("$status", OutboxStatus.Pending), ("$now", now));
     }
 
-    public static string RegisterPayload(Lot lot) => JsonSerializer.Serialize(new
+    /// <summary>登記給 EAP 的內容；recipeParameters 是 R2R 給的配方參數，沒有時不帶。</summary>
+    public static string RegisterPayload(Lot lot, IReadOnlyDictionary<string, double>? recipeParameters = null) =>
+        recipeParameters is { Count: > 0 }
+            ? JsonSerializer.Serialize(new { lotId = lot.LotId, carrierId = lot.CarrierId, waferIds = lot.WaferIds, ppid = lot.Step!.Ppid, recipeParameters })
+            : JsonSerializer.Serialize(new { lotId = lot.LotId, carrierId = lot.CarrierId, waferIds = lot.WaferIds, ppid = lot.Step!.Ppid });
+
+    /// <summary>只記一筆履歷（例如 track-in 用的 R2R 參數），不改變批次狀態。</summary>
+    public void Record(string lotId, string action, string source, string? detail, string? refId = null)
     {
-        lotId = lot.LotId, carrierId = lot.CarrierId, waferIds = lot.WaferIds, ppid = lot.Step!.Ppid,
-    });
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
+            AddHistory(db, tx, lot, action, source, detail, refId);
+            tx.Commit();
+        }
+    }
 
     private void Notify() => OutboxChanged?.Invoke();
 

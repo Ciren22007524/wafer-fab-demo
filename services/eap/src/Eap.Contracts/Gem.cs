@@ -69,6 +69,23 @@ public static class Dvid
     public const uint CtrlJobId = 2017;
     /// <summary>值見 <see cref="ControlJobState"/>。</summary>
     public const uint CtrlJobState = 2018;
+
+    // ---- 量測（integrated metrology） ----
+    /// <summary>這片實際用的蝕刻時間（秒，F4）：配方的 etchTimeS，或 process job 帶的 R2R 調整值。</summary>
+    public const uint EtchTime = 2019;
+}
+
+/// <summary>
+/// E40 process job 可調的配方參數（PRRECIPEMETHOD=2，RCPPARNM）。每個 chamber 各自一個蝕刻時間，
+/// 名稱為 "{chamber}.EtchTimeS"，值必須在配方 etchTimeS 的 ±<see cref="MaxDeviation"/> 內。
+/// </summary>
+public static class RecipeParameter
+{
+    public const string EtchTimeSuffix = ".EtchTimeS";
+    /// <summary>機台端的安全範圍：相對配方標稱值最多偏離 10%。</summary>
+    public const double MaxDeviation = 0.10;
+
+    public static string EtchTime(string chamber) => chamber + EtchTimeSuffix;
 }
 
 /// <summary>E40 Process Job 狀態（數值依 E40）。</summary>
@@ -200,6 +217,8 @@ public static class Ceid
     public const uint ProcessCompleted = 201;
     /// <summary>一片晶圓在 chamber 加工完成，帶 chamber 壓力量測值。</summary>
     public const uint MeasurementCollected = 300;
+    /// <summary>integrated metrology 量完一片的蝕刻深度（nm），帶實際用的蝕刻時間。</summary>
+    public const uint MetrologyCollected = 310;
     public const uint ProcessStateChanged = 400;
 
     // ---- SEMI E87 載具管理 ----
@@ -226,7 +245,7 @@ public static class Ceid
 
     public static readonly uint[] All =
     [
-        WaferArrived, WaferDeparted, ProcessStarted, ProcessCompleted, MeasurementCollected, ProcessStateChanged,
+        WaferArrived, WaferDeparted, ProcessStarted, ProcessCompleted, MeasurementCollected, MetrologyCollected, ProcessStateChanged,
         CarrierIdRead, SlotMapRead, CarrierStateChanged, PortStateChanged, SubstrateProcessingChanged,
         ProcessJobStateChanged, ControlJobStateChanged, WaferMapReady,
     ];

@@ -30,6 +30,8 @@ public sealed record EapEvent
     public int? Slot { get; init; }
     public double? Value { get; init; }
     public string? Unit { get; init; }
+    /// <summary>METROLOGY：這片實際用的蝕刻時間（秒）。</summary>
+    public double? EtchTimeS { get; init; }
     public uint? Alid { get; init; }
     public string? AlarmText { get; init; }
     public string? ProcessState { get; init; }
@@ -85,6 +87,8 @@ public static class EventKind
     public const string WaferArrived = "WAFER_ARRIVED";
     public const string WaferDeparted = "WAFER_DEPARTED";
     public const string Measurement = "MEASUREMENT";
+    /// <summary>integrated metrology：蝕刻深度（nm）與實際用的蝕刻時間。</summary>
+    public const string Metrology = "METROLOGY";
     public const string AlarmSet = "ALARM_SET";
     public const string AlarmClear = "ALARM_CLEAR";
     public const string ProcessStarted = "PROCESS_STARTED";

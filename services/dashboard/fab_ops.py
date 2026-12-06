@@ -12,6 +12,7 @@ FAULTS = {
     "drift": "壓力慢慢偏移（FDC 會抓到）",
     "measurement": "壓力量測突跳（FDC 會抓到）",
     "focus-ring": "PM2 focus ring 磨耗：晶圓 Edge-Ring、壓力正常（只有良率監控抓得到）",
+    "etch-rate": "PM1 蝕刻速率掉 7%：深度超出規格（R2R 抓到並補償，壓力正常）",
     "jam": "機械手臂卡住（機台警報）",
     "clear": "清除故障",
 }
@@ -23,9 +24,9 @@ class FabError(Exception):
 
 class FabClient:
     def __init__(self, mes="http://127.0.0.1:8086", equipment="http://127.0.0.1:8084", eap="http://127.0.0.1:8085",
-                 token="", timeout=3, sleep=time.sleep, clock=time.monotonic):
-        self.mes, self.equipment, self.eap = mes, equipment, eap
-        self.token = token
+                 token="", timeout=3, sleep=time.sleep, clock=time.monotonic, r2r="http://127.0.0.1:8087", r2r_token=""):
+        self.mes, self.equipment, self.eap, self.r2r = mes, equipment, eap, r2r
+        self.token, self.r2r_token = token, r2r_token
         self.timeout = timeout
         self._sleep, self._clock = sleep, clock
 
@@ -36,7 +37,7 @@ class FabClient:
         request = urllib.request.Request(url, data=data, method=method)
         request.add_header("Content-Type", "application/json")
         if auth:
-            request.add_header("Authorization", f"Bearer {self.token}")
+            request.add_header("Authorization", f"Bearer {auth if isinstance(auth, str) else self.token}")
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 text = response.read()
@@ -57,6 +58,9 @@ class FabClient:
     def sim_call(self, method, path, body=None):
         return self._call(method, f"{self.equipment}/{path}", body)
 
+    def r2r_call(self, method, path, body=None):
+        return self._call(method, f"{self.r2r}/{path}", body, auth=self.r2r_token)
+
     def probe(self, url):
         try:
             return self._call("GET", url)
@@ -68,10 +72,12 @@ class FabClient:
         equipment = self.probe(f"{self.equipment}/state")
         eap = self.probe(f"{self.eap}/health")
         mes = self.probe(f"{self.mes}/health")
+        r2r = self.probe(f"{self.r2r}/health")
         return {
             "equipment": equipment is not None,
             "eap": bool(eap and eap.get("online")),
             "mes": mes is not None,
+            "r2r": bool(r2r and r2r.get("mqtt")),
         }
 
     # ---------- 查詢 ----------
@@ -97,6 +103,14 @@ class FabClient:
         if kind not in FAULTS:
             raise FabError(f"不支援的故障：{kind}")
         return self.sim_call("POST", "faults", {"type": kind})
+
+    def maintenance(self, chamber, equipment_id="ETCH-DEMO-01"):
+        """PM 清潔：機台的 chamber 回到基準速率，接著重設 R2R 控制器（不然下一批會依舊的偏差過蝕刻）。"""
+        self.sim_call("POST", "maintenance", {"chamber": chamber})
+        return self.r2r_call("POST", "threads/reset", {"equipmentId": equipment_id, "chamber": chamber, "reason": "PM clean"})
+
+    def r2r_threads(self):
+        return self.r2r_call("GET", "threads")
 
     def release(self, lot_id, hold_id, comment, released_by="engineer.dashboard"):
         return self.mes_call("POST", f"lots/{lot_id}/holds/{hold_id}/release", {"releasedBy": released_by, "comment": comment})

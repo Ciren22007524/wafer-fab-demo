@@ -1,4 +1,4 @@
-"""一鍵啟動整座模擬晶圓廠：broker、模擬機台、EAP、FDC、良率監控、MES、儀表板。
+"""一鍵啟動整座模擬晶圓廠：broker、模擬機台、EAP、FDC、良率監控、R2R、MES、儀表板（8 個服務）。
 
     poetry run python scripts/fab.py [--fresh] [--no-dashboard] [--tick-ms 300] [--baseline 8]
 
@@ -29,6 +29,7 @@ BROKER_PORT = 1883
 DEMO_TOKENS = {
     "EAP_SERVICE_TOKEN": "demo-token-at-least-32-characters-long",
     "MES_SERVICE_TOKEN": "mes-demo-token-at-least-32-characters",
+    "R2R_SERVICE_TOKEN": "r2r-demo-token-at-least-32-characters",
 }
 WINDOWS = os.name == "nt"
 
@@ -199,7 +200,12 @@ def services(args, status):
                 lambda: status.online("fab/fdc/status")),
         Service("yield", [py, "services/analytics/yield_service.py", "--broker", broker, "--log", str(OUT / "yield-events.jsonl")],
                 lambda: status.online("fab/yield/status"), timeout=120),
-        Service("mes", dotnet + ["services/mes/src/Mes.Api", "--", "--mqtt", broker, "--db", str(OUT / "mes.db")],
+        Service("r2r", [py, "services/r2r/r2r_service.py", "--broker", broker, "--http", "127.0.0.1:8087",
+                        "--state", str(OUT / "r2r-state.json"), "--log", str(OUT / "r2r-events.jsonl")],
+                lambda: http_json("http://127.0.0.1:8087/health") is not None and status.online("fab/r2r/status"),
+                ports=[8087], url="http://127.0.0.1:8087/health"),
+        Service("mes", dotnet + ["services/mes/src/Mes.Api", "--", "--mqtt", broker, "--db", str(OUT / "mes.db"),
+                                 "--r2r-url", "http://127.0.0.1:8087"],
                 lambda: http_json("http://127.0.0.1:8086/health") is not None, ports=[8086], url="http://127.0.0.1:8086/health"),
     ]
     if not model.exists():

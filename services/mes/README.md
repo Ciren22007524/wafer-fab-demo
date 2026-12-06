@@ -25,7 +25,10 @@ API 與一致性規則見 [contracts/mes-api.md](../../contracts/mes-api.md)。�
   API 和事件誰先到都一樣；開工時已有 hold（檢查與開工之間剛好被 hold）就馬上要求 PAUSE。
 - **要不要再 hold 由 MES 決定**：FDC 每筆 ALARM 都帶 `HOLD_LOT`；MES 在批次已有未解除的 FDC hold 時只記履歷，
   所以同一段異常只 hold 一次，而解除後再出現的異常會建立新的 hold（FDC 不知道 hold 何時被解除）。
-  良率監控（`YIELD_PATTERN`）用同樣的規則，和 FDC 的 hold 各自判斷。
+  良率監控（`YIELD_PATTERN`）、R2R（`R2R_OOS`，蝕刻深度超規）用同樣的規則，和 FDC 的 hold 各自判斷。
+- **R2R 參數**（啟動時給 `--r2r-url` 與 `R2R_SERVICE_TOKEN`）：track-in 前向 R2R 要每個 chamber 的蝕刻時間，
+  連同批次登記給 EAP，履歷記 `R2R_SETTINGS`（建議值碰到上限時另有 `R2R_WARNING`）。R2R 連不上或逾時（5 秒）時照常開工、
+  用配方的標稱值，履歷記 `R2R_UNAVAILABLE`：R2R 是改善良率的服務，停機不該擋生產。見 [R2R README](../r2r/README.md)。
 
 ## 執行
 
@@ -97,7 +100,7 @@ hold #3 是 FDC 的誤報：值 30.632 在正常範圍（30.0–30.8）內，但
 cd services/mes; dotnet test
 ```
 
-35 個 xUnit 測試：
+39 個 xUnit 測試：
 
 - 批次：建立、冪等、FOUP 衝突、路線前進、重啟後狀態仍在。
 - 過站：API 與事件兩個來源、重複事件、未知批次、開工時已有 hold。
@@ -105,4 +108,5 @@ cd services/mes; dotnet test
   FDC 與良率 hold 各自去重。
 - outbox：依序、退避重送、HCACK 5 視同成功、拒絕不重送、新增時立即送出。
 - HTTP（真的 Kestrel）：token、建立、track-in 成功／EAP 拒絕／EAP 連不上、hold／release、錯誤 JSON。
-- MQTT（內嵌 broker）：主題路由（events、fdc、yield）、壞訊息略過、MES 停機期間的 hold 在重連後補收。
+- R2R：track-in 帶參數並記履歷、R2R 停機照常開工、不受控的站點不帶參數、`HOLD_LOT` → `R2R_OOS` hold。
+- MQTT（內嵌 broker）：主題路由（events、fdc、yield、r2r）、壞訊息略過、MES 停機期間的 hold 在重連後補收。

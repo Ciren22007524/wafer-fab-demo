@@ -8,12 +8,13 @@ namespace Eap.Host;
 
 /// <summary>
 /// EAP 指令 HTTP（ASP.NET Core minimal API）。只供 monitor 使用：Bearer service token 驗證、預設只綁 127.0.0.1。
-/// POST /lots {lotId, carrierId, waferIds, ppid}；POST /commands/{start|pause|resume} {lotId}；GET /health；
+/// POST /lots {lotId, carrierId, waferIds, ppid, recipeParameters?}；POST /commands/{start|pause|resume} {lotId}；GET /health；
 /// GET /substrates/{waferId}、GET /substrates?lotId=（E90 晶圓追蹤）；GET /wafer-maps/{waferId}（Stream 12 晶圓圖）。
 /// </summary>
 public static class CommandApi
 {
-    public sealed record LotRequest(string? LotId, string? CarrierId, string[]? WaferIds, string? Ppid);
+    public sealed record LotRequest(string? LotId, string? CarrierId, string[]? WaferIds, string? Ppid,
+        Dictionary<string, double>? RecipeParameters = null);
     public sealed record CommandRequest(string? LotId);
 
     public static WebApplication Create(CommandService commands, EquipmentLink link, string url, string token, SubstrateTracker? substrates = null,
@@ -41,7 +42,7 @@ public static class CommandApi
         });
         app.MapGet("/health", () => Results.Json(new { service = "eap", online = link.IsOnline, status = link.Status }));
         app.MapPost("/lots", (LotRequest request) => Reply(commands.RegisterLot(
-            new LotPlan(request.LotId ?? "", request.Ppid ?? "", request.WaferIds ?? [], request.CarrierId ?? ""))));
+            new LotPlan(request.LotId ?? "", request.Ppid ?? "", request.WaferIds ?? [], request.CarrierId ?? "", request.RecipeParameters))));
         if (substrates is not null)
         {
             app.MapGet("/substrates/{waferId}", (string waferId) => substrates.Get(waferId) is { } history

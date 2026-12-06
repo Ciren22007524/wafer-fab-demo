@@ -19,6 +19,8 @@ public static class EventReports
         [20] = [Svid.Clock, Svid.LotId, Svid.CurrentPpid],
         [21] = [Svid.Clock, Svid.LotId],
         [30] = [Svid.Clock, Svid.LotId, Dvid.WaferId, Dvid.Slot, Dvid.Location, Dvid.MeasurementValue, Dvid.MeasurementUnit],
+        // integrated metrology：蝕刻深度與實際用的蝕刻時間（R2R 用），配方取自 CurrentPpid。
+        [31] = [Svid.Clock, Svid.LotId, Svid.CurrentPpid, Dvid.WaferId, Dvid.Slot, Dvid.Location, Dvid.MeasurementValue, Dvid.MeasurementUnit, Dvid.EtchTime],
         [40] = [Svid.Clock, Svid.ProcessState],
         // E87：carrier 與 load port 狀態；slot map 只在 SLOT_MAP_READ 帶。
         [50] = [Svid.Clock, Dvid.CarrierId, Dvid.PortId, Dvid.CarrierIdStatus, Dvid.SlotMapStatus, Dvid.CarrierAccessStatus, Dvid.PortTransferState],
@@ -40,6 +42,7 @@ public static class EventReports
         [Ceid.ProcessStarted] = [20],
         [Ceid.ProcessCompleted] = [21],
         [Ceid.MeasurementCollected] = [30],
+        [Ceid.MetrologyCollected] = [31],
         [Ceid.ProcessStateChanged] = [40],
         [Ceid.CarrierIdRead] = [50],
         [Ceid.SlotMapRead] = [51],
@@ -98,6 +101,7 @@ public sealed class EventTranslator(string equipmentId, EventSequencer sequencer
             Ceid.ProcessStarted => EventKind.ProcessStarted,
             Ceid.ProcessCompleted => EventKind.ProcessCompleted,
             Ceid.MeasurementCollected => EventKind.Measurement,
+            Ceid.MetrologyCollected => EventKind.Metrology,
             Ceid.ProcessStateChanged => EventKind.ProcessState,
             Ceid.CarrierIdRead => EventKind.CarrierIdRead,
             Ceid.SlotMapRead => EventKind.SlotMapRead,
@@ -119,6 +123,8 @@ public sealed class EventTranslator(string equipmentId, EventSequencer sequencer
             Value = values.TryGetValue(Dvid.MeasurementValue, out var value) && value.Format == SecsFormat.F4
                 ? Math.Round(value.FirstValue<float>(), 3) : null,
             Unit = Text(Dvid.MeasurementUnit),
+            EtchTimeS = values.TryGetValue(Dvid.EtchTime, out var etchTime) && etchTime.Format == SecsFormat.F4
+                ? Math.Round(etchTime.FirstValue<float>(), 3) : null,
             Ppid = Text(Svid.CurrentPpid),
             ProcessState = values.TryGetValue(Svid.ProcessState, out var state) && state.Format == SecsFormat.U1
                 ? ((ProcessState)state.FirstValue<byte>()).ToString().ToUpperInvariant() : null,

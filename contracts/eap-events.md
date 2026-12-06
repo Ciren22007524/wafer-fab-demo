@@ -61,7 +61,8 @@ EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 
 | --- | --- |
 | `lotId`、`waferId`、`slot` | 批號、片號、在 FOUP 裡的 slot（1–25） |
 | `location` | 晶圓位置：`LP1`（load port 上的 FOUP）、`TM`（機械手臂）、`PM1`／`PM2`（chamber） |
-| `value`、`unit` | chamber 壓力量測值（mTorr） |
+| `value`、`unit` | MEASUREMENT：chamber 壓力量測值（mTorr）；METROLOGY：蝕刻深度（nm） |
+| `etchTimeS` | METROLOGY：這片實際用的蝕刻時間（秒）；process job 帶了 R2R 參數就是調整後的值，否則是配方的標稱值 |
 | `alid`、`alarmText` | 警報 ID 與名稱 |
 | `processState`、`ppid` | 機台製程狀態（IDLE／READY／EXECUTING／PAUSED／ALARM）、配方 |
 | `connected` | CONNECTION：機台 HSMS 是否在線 |
@@ -83,6 +84,7 @@ EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 
 | --- | --- | --- |
 | `WAFER_DEPARTED`／`WAFER_ARRIVED` | S6F11 CEID 101／100 | lotId、waferId、slot、location、E90 狀態 |
 | `MEASUREMENT` | S6F11 CEID 300（一片在 chamber 加工完成） | lotId、waferId、slot、location、value、unit |
+| `METROLOGY` | S6F11 CEID 310（integrated metrology 量完蝕刻深度，報告 31） | lotId、waferId、slot、location、ppid、value、unit、etchTimeS |
 | `SUBSTRATE_PROCESSING` | S6F11 CEID 600（E90 開始加工／加工完成） | waferId、location、substrateProcessingState |
 | `PROCESS_STARTED`／`PROCESS_COMPLETED` | S6F11 CEID 200／201 | lotId、ppid |
 | `PROCESS_STATE` | S6F11 CEID 400 | processState |
@@ -109,11 +111,11 @@ PORT_STATE TRANSFER_BLOCKED            AMHS 放上 FOUP
 CARRIER_ID_READ → CARRIER_CHECK ok     EAP 比對 FOUP ID，S3F17 ProceedWithCarrier
 SLOT_MAP_READ   → CARRIER_CHECK ok     EAP 比對 slot map，S3F17 ProceedWithCarrier（帶 ContentMap：每格的批號、片號）
 RMS_CHECK ok                           開工前配方檢查
-PROCESS_JOB_STATE QUEUED               S16F11 建立 process job
+PROCESS_JOB_STATE QUEUED               S16F11 建立 process job（有 recipeParameters 時 PRRECIPEMETHOD=2）
 CONTROL_JOB_STATE QUEUED → SELECTED → EXECUTING，PROCESS_JOB_STATE SETTING_UP → PROCESSING
 PROCESS_STARTED、CARRIER_STATE IN_ACCESS
   每片：WAFER_DEPARTED LP1 → WAFER_ARRIVED TM → … PM1 → SUBSTRATE_PROCESSING IN_PROCESS
-        → MEASUREMENT → SUBSTRATE_PROCESSING PROCESSED → … → WAFER_ARRIVED LP1 → WAFER_MAP_READY → WAFER_MAP
+        → MEASUREMENT → METROLOGY → SUBSTRATE_PROCESSING PROCESSED → … → WAFER_ARRIVED LP1 → WAFER_MAP_READY → WAFER_MAP
 PROCESS_COMPLETED、PROCESS_JOB_STATE PROCESS_COMPLETE、CONTROL_JOB_STATE COMPLETED
 CARRIER_STATE CARRIER_COMPLETE、PORT_STATE READY_TO_UNLOAD → 取走 FOUP → PORT_STATE READY_TO_LOAD
 ```

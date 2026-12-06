@@ -16,7 +16,7 @@ public static class MesApi
     public sealed record ReleaseRequest(string? ReleasedBy, string? Comment);
 
     public static WebApplication Create(LotService lots, EapClient eap, string url, string token, Func<object>? health = null,
-        Action<string, Dictionary<string, object?>>? log = null)
+        Action<string, Dictionary<string, object?>>? log = null, R2rClient? r2r = null)
     {
         if (token.Length < 32)
             throw new ArgumentException("MES service token must contain at least 32 characters");
@@ -68,16 +68,26 @@ public static class MesApi
             ? Results.Json(new { error = "unknown_lot" }, statusCode: StatusCodes.Status404NotFound)
             : Results.Json(lots.History(lotId)));
 
-        // track-in：檢查（WAITING、沒有 hold）→ 把這一站的配方登記給 EAP → EAP 開工 → 成功才記 track-in。
+        // track-in：檢查（WAITING、沒有 hold）→ 向 R2R 要這一站的配方參數 → 連同配方登記給 EAP → EAP 開工 → 成功才記 track-in。
+        // R2R 沒回應時用配方的標稱值照常開工（履歷記 R2R_UNAVAILABLE），R2R 停機不會擋住生產。
         app.MapPost("/lots/{lotId}/track-in", async (string lotId, CancellationToken cancellation) =>
         {
             var (lot, step) = lots.CheckTrackIn(lotId);
-            var registered = await eap.RegisterAsync(LotService.RegisterPayload(lot), cancellation);
+            var advice = r2r is null ? null : await r2r.RecommendAsync(lot, step, cancellation);
+            var registered = await eap.RegisterAsync(LotService.RegisterPayload(lot, advice?.Parameters), cancellation);
             var started = registered.Ok ? await eap.CommandAsync("START", lotId, cancellation) : registered;
-            log?.Invoke("mes.track_in", new() { ["lotId"] = lotId, ["operation"] = step.Operation, ["eap"] = started.ToString() });
+            log?.Invoke("mes.track_in", new()
+            {
+                ["lotId"] = lotId, ["operation"] = step.Operation, ["eap"] = started.ToString(),
+                ["r2r"] = advice is null ? null : advice.Available ? advice.Describe() : advice.Detail,
+            });
             if (!started.Ok)
                 return Results.Json(new { error = "eap_rejected", eap = started },
                     statusCode: started.Transient ? StatusCodes.Status502BadGateway : StatusCodes.Status409Conflict);
+            if (advice is { Available: false })
+                lots.Record(lotId, "R2R_UNAVAILABLE", "R2R", $"{advice.Detail}; recipe defaults used");
+            else if (advice is { Parameters.Count: > 0 })
+                lots.Record(lotId, "R2R_SETTINGS", "R2R", advice.Describe(), advice.RecommendationId);
             return Results.Json(View(lots, lots.TrackIn(lotId, step.Operation, "API")));
         });
 
