@@ -2,11 +2,17 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+.coverage
+htmlcov/
 
-# .NET 建置輸出
+# .NET 建置輸出與 Visual Studio 個人設定
 bin/
 obj/
 TestResults/
+.vs/
+*.user
 
 # MES 的 SQLite 資料庫（執行時產生）
 *.db
@@ -17,8 +23,17 @@ TestResults/
 data/*
 !data/README.md
 
-# 程式產生的圖片、訓練資料、模型
+# 程式產生的圖片、訓練資料、模型、紀錄
 output/
+*.pt
+*.pth
+*.onnx
+*.log
+
+# 真正的 token、密碼放在環境變數或 .env，不放進 git（展示用的 token 寫在程式與文件裡）
+.env
+.env.*
+!.env.example
 
 # 編輯器與系統檔
 .vscode/

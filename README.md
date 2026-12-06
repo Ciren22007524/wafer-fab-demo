@@ -174,3 +174,13 @@ poetry run python services/fdc/lam_etch.py
 | `data/` | 公開資料集（不放進 git） |
 | `output/` | 程式產生的圖片、訓練資料、模型（不放進 git） |
 | `services/` | 各模組 |
+
+## 授權
+
+程式碼與文件採用 [MIT License](LICENSE)。
+
+資料集不在這個 repo 裡，也不適用 MIT，各自依來源的條款使用（見 [data/README.md](data/README.md)）：
+WM-811K 依 MIR Lab／Kaggle 頁面的條款，SECOM 是 CC BY 4.0，LAM 9600 蝕刻資料的網頁沒有寫授權條款，請自行到來源下載。
+
+程式裡的 token（`demo-token-…`、`mes-demo-token-…` 等）都是公開的展示值，只綁在 127.0.0.1；
+真正部署時請用環境變數給自己的 token，不要沿用。

@@ -3,6 +3,8 @@ name = "wafer-fab-demo"
 version = "0.1.0"
 description = "晶圓廠 EAP 與良率分析展示：晶圓圖缺陷分類（WM-811K）"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "pandas (>=3.1.2,<4.0.0)",
