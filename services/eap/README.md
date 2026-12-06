@@ -4,8 +4,7 @@
 把機台事件轉成 JSON 經 MQTT 送給下游。所有機台、批號、片號與數值都是展示資料。
 
 事件格式見 [contracts/eap-events.md](../../contracts/eap-events.md)。
-這份程式碼是從姊妹專案 [array-line-demo](https://github.com/Ciren22007524/array-line-demo) 的 TFT 產線版本改過來的，
-原本的說明保留在 [README.array-line.md](README.array-line.md)。
+這份程式碼延伸自 [array-line-demo](https://github.com/Ciren22007524/array-line-demo) 的 TFT 產線版本，改成晶圓廠的蝕刻機。
 
 ## 模擬機台
 
