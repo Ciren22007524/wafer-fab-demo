@@ -18,9 +18,14 @@ jobs:
         with:
           global-json-file: services/eap/global.json
       - name: EAP
-        run: dotnet test services/eap/Eap.sln
+        run: dotnet test services/eap/Eap.sln --logger trx --results-directory TestResults/eap
       - name: MES
-        run: dotnet test services/mes/Mes.slnx
+        if: ${{ !cancelled() }}
+        run: dotnet test services/mes/Mes.slnx --logger trx --results-directory TestResults/mes
+      # 失敗的測試寫成 annotation，在 Summary 頁就看得到是哪個測試、錯誤訊息是什麼
+      - name: Report failed tests
+        if: ${{ failure() }}
+        run: python3 .github/workflows/trx_failures.py TestResults
 
   python:
     name: Python tests
