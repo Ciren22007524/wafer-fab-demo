@@ -4,7 +4,11 @@ using Microsoft.Data.Sqlite;
 
 namespace Mes.Api;
 
-public sealed record CreateLotRequest(string? LotId, string? CarrierId, string[]? WaferIds, int? WaferCount, string? Product, string? RouteId);
+/// <summary>建立批次。Priority 1（急件）到 5，預設 3；DueAt 是交期（ISO 8601），派工用。</summary>
+public sealed record CreateLotRequest(string? LotId, string? CarrierId, string[]? WaferIds, int? WaferCount, string? Product, string? RouteId,
+    int? Priority = null, string? DueAt = null);
+
+public sealed record PriorityRequest(int? Priority, string? DueAt, string? ChangedBy, string? Comment);
 
 /// <summary>
 /// 下游服務要求 hold 的事件中 MES 用得到的欄位：FDC（contracts/fdc-events.md）與良率監控（contracts/yield-events.md）。
@@ -23,6 +27,8 @@ public sealed partial class LotService
 {
     public const int FoupSlots = 25;
     public const string DefaultProduct = "DEMO-PRODUCT";
+    /// <summary>派工優先順序：1 是急件（hot lot），數字越小越優先。</summary>
+    public const int HotPriority = 1, DefaultPriority = 3, LowestPriority = 5;
     public const string FdcHoldReason = "FDC_OOC";
     /// <summary>良率監控：同一個 chamber 連續出現同一種缺陷形狀。</summary>
     public const string YieldHoldReason = "YIELD_PATTERN";
@@ -117,6 +123,8 @@ public sealed partial class LotService
             wafers = [.. Enumerable.Range(1, request.WaferCount ?? FoupSlots).Select(i => $"{lotId}-{i:00}")];
         if (wafers.Length is 0 or > FoupSlots || wafers.Distinct().Count() != wafers.Length || wafers.Any(w => !IdPattern().IsMatch(w)))
             throw new MesException(400, "invalid_lot", $"a lot needs 1 to {FoupSlots} distinct wafer IDs");
+        var priority = ValidPriority(request.Priority) ?? DefaultPriority;
+        var dueAt = ValidDueAt(request.DueAt);
 
         lock (gate)
         {
@@ -124,7 +132,8 @@ public sealed partial class LotService
             using var tx = db.BeginTransaction();
             if (QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() is { } existing)
             {
-                if (existing.CarrierId == carrierId && existing.WaferIds.SequenceEqual(wafers) && existing.RouteId == routeId && existing.Product == product)
+                if (existing.CarrierId == carrierId && existing.WaferIds.SequenceEqual(wafers) && existing.RouteId == routeId && existing.Product == product
+                    && existing.Priority == priority && existing.DueAt == dueAt)
                     return (existing, false);
                 throw new MesException(409, "lot_exists", $"lot {lotId} already exists with different content");
             }
@@ -133,17 +142,63 @@ public sealed partial class LotService
                 throw new MesException(409, "carrier_in_use", $"carrier {carrierId} is used by lot {other.LotId}");
             var now = Now();
             Execute(db, tx, """
-                INSERT INTO lots (lot_id, carrier_id, product, route_id, step_index, state, wafer_ids, pause_requested, created_at, updated_at)
-                VALUES ($id, $carrier, $product, $route, 0, $state, $wafers, 0, $now, $now)
+                INSERT INTO lots (lot_id, carrier_id, product, route_id, step_index, state, wafer_ids, pause_requested, created_at, updated_at,
+                                  priority, due_at, waiting_since)
+                VALUES ($id, $carrier, $product, $route, 0, $state, $wafers, 0, $now, $now, $priority, $due, $now)
                 """, ("$id", lotId), ("$carrier", carrierId), ("$product", product), ("$route", routeId), ("$state", LotState.Waiting),
-                ("$wafers", JsonSerializer.Serialize(wafers)), ("$now", now));
+                ("$wafers", JsonSerializer.Serialize(wafers)), ("$now", now), ("$priority", priority), ("$due", dueAt));
             var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).Single();
-            AddHistory(db, tx, lot, "CREATE", "API", $"{wafers.Length} wafers in {carrierId}, route {routeId}");
+            AddHistory(db, tx, lot, "CREATE", "API",
+                $"{wafers.Length} wafers in {carrierId}, route {routeId}, priority {priority}" + (dueAt is null ? "" : $", due {dueAt}"));
             Enqueue(db, tx, lot, OutboxCommand.Register, RegisterPayload(lot));
             tx.Commit();
             Notify();
             return (lot, true);
         }
+    }
+
+    /// <summary>改優先順序或交期（例如升成急件），記在履歷。只給其中一個時另一個不變。</summary>
+    public Lot ChangePriority(string lotId, PriorityRequest request)
+    {
+        var priority = ValidPriority(request.Priority);
+        var dueAt = ValidDueAt(request.DueAt);
+        if (priority is null && dueAt is null)
+            throw new MesException(400, "invalid_priority", "give priority (1-5) or dueAt");
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
+            if (lot.State == LotState.Completed)
+                throw new MesException(409, "lot_completed", $"lot {lotId} is completed");
+            var after = lot with { Priority = priority ?? lot.Priority, DueAt = dueAt ?? lot.DueAt };
+            if (after == lot)
+                return lot;
+            lot = UpdateLot(db, tx, lot, after);
+            AddHistory(db, tx, lot, "PRIORITY", "API",
+                $"priority {lot.Priority}" + (lot.DueAt is null ? "" : $", due {lot.DueAt}") + $" by {request.ChangedBy ?? "unknown"}"
+                + (string.IsNullOrWhiteSpace(request.Comment) ? "" : $": {request.Comment}"));
+            tx.Commit();
+            return lot;
+        }
+    }
+
+    private static int? ValidPriority(int? priority) => priority switch
+    {
+        null => null,
+        >= HotPriority and <= LowestPriority => priority,
+        _ => throw new MesException(400, "invalid_priority", $"priority must be {HotPriority} (hot) to {LowestPriority}"),
+    };
+
+    /// <summary>交期統一存成 UTC、毫秒，和其他時間欄位同一個格式（字串比較就是時間比較）。</summary>
+    private static string? ValidDueAt(string? dueAt)
+    {
+        if (dueAt is null)
+            return null;
+        if (!DateTimeOffset.TryParse(dueAt, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed))
+            throw new MesException(400, "invalid_due_at", "dueAt must be an ISO 8601 time");
+        return parsed.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
     }
 
     /// <summary>track-in 前的檢查：批次在這一站 WAITING、沒有 hold、這一站有機台。實際開工由呼叫端送給 EAP。</summary>
@@ -184,7 +239,7 @@ public sealed partial class LotService
         var finished = lot.Step!;
         var next = lot.StepIndex + 1;
         var state = next >= lot.Route.Steps.Count ? LotState.Completed : LotState.Waiting;
-        lot = UpdateLot(db, tx, lot, lot with { StepIndex = next, State = state, PauseRequested = false });
+        lot = UpdateLot(db, tx, lot, lot with { StepIndex = next, State = state, PauseRequested = false, WaitingSince = Now() });
         AddHistory(db, tx, lot, "TRACK_OUT", source, $"finished {finished.Operation} on {finished.EquipmentId}", refId, finished.Operation);
         if (state == LotState.Waiting)
             Enqueue(db, tx, lot, OutboxCommand.Register, RegisterPayload(lot));

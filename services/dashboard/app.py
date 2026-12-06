@@ -1,11 +1,12 @@
-"""模擬晶圓廠儀表板：服務狀態、機台、批次與 hold、FDC 管制圖、R2R、晶圓圖與良率警報，加上開工、注入故障、PM 清潔、解除 hold。
+"""模擬晶圓廠儀表板：服務狀態、機台、派工、批次與 hold、FDC 管制圖、R2R、晶圓圖與良率警報，
+加上開工（或交給自動派工）、注入故障、PM 清潔、解除 hold。
 
     poetry run streamlit run services/dashboard/app.py
 （scripts/fab.py 會一起啟動。）所有機台、批號、片號與數值都是展示資料。
 """
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import altair as alt
@@ -42,7 +43,8 @@ def live():
 
 
 def client():
-    return FabClient(token=os.environ.get("MES_SERVICE_TOKEN", ""), r2r_token=os.environ.get("R2R_SERVICE_TOKEN", ""))
+    return FabClient(token=os.environ.get("MES_SERVICE_TOKEN", ""), r2r_token=os.environ.get("R2R_SERVICE_TOKEN", ""),
+                     dispatch_token=os.environ.get("DISPATCH_SERVICE_TOKEN", ""))
 
 
 state, subscriber, classifications = live()
@@ -63,13 +65,30 @@ def wafer_image(grid, die_pixels=4):
     return Image.fromarray(np.kron(image, np.ones((die_pixels, die_pixels, 1), dtype=np.uint8)))
 
 
-def suggested_lot():
+def suggested_lot(offset=0):
     """下一個沒用過的批號：MES 裡 LOT-1001 起最大的號碼加一。"""
     try:
         numbers = [int(lot["lotId"][4:]) for lot in fab.lots() if lot["lotId"][:4] == "LOT-" and lot["lotId"][4:].isdigit()]
     except FabError:
         numbers = []
-    return f"LOT-{max([1000, *numbers]) + 1}"
+    return f"LOT-{max([1000, *numbers]) + 1 + offset}"
+
+
+def dispatch_config():
+    try:
+        return fab.dispatch_call("GET", "config")
+    except FabError:
+        return None
+
+
+def due_in(hours):
+    """交期：現在起幾小時（0 = 不設）。"""
+    if not hours:
+        return None
+    return (datetime.now(timezone.utc) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+PRIORITIES = {1: "1 急件", 2: "2", 3: "3 一般", 4: "4", 5: "5"}
 
 
 # ---------- 側邊欄：操作 ----------
@@ -89,14 +108,58 @@ with st.sidebar:
                 st.error(str(error))
                 return False
 
+    config = dispatch_config()
+    auto = bool(config and config["enabled"])
     with st.form("new-lot"):
         st.subheader("新批次")
         # 每開一批換一個 key，欄位才會換成下一個批號（同一個 key 的欄位會保留使用者上次的輸入）
         lot_id = st.text_input("批號", value=suggested_lot(), key=f"lot-{st.session_state.get('started', 0)}")
         carrier_id = st.text_input("FOUP", value=lot_id.replace("LOT", "FOUP", 1), key=f"foup-{st.session_state.get('started', 0)}")
-        submitted = st.form_submit_button("建立並開工", type="primary", width="stretch")
-    if submitted and start(lot_id.strip(), carrier_id.strip()):
-        st.session_state["started"] = st.session_state.get("started", 0) + 1
+        left, right = st.columns(2)
+        priority = left.selectbox("優先順序", list(PRIORITIES), index=2, format_func=PRIORITIES.get)
+        due_hours = right.number_input("交期（小時後，0 = 不設）", min_value=0.0, max_value=240.0, value=0.0, step=0.5)
+        submitted = st.form_submit_button("建立（交給派工）" if auto else "建立並開工", type="primary", width="stretch")
+    if submitted:
+        if auto:
+            try:
+                fab.create_lot(lot_id.strip(), carrier_id.strip(), priority, due_in(due_hours))
+                st.success(f"{lot_id} 已建立，等派工")
+                st.session_state["started"] = st.session_state.get("started", 0) + 1
+            except FabError as error:
+                st.error(str(error))
+        elif start(lot_id.strip(), carrier_id.strip()):
+            st.session_state["started"] = st.session_state.get("started", 0) + 1
+
+    st.subheader("派工")
+    if config is None:
+        st.caption("派工服務連不上")
+    else:
+        with st.form("dispatch"):
+            enabled = st.toggle("自動派工", value=config["enabled"])
+            rule = st.selectbox("規則", ["CR", "PRIORITY", "FIFO"], index=["CR", "PRIORITY", "FIFO"].index(config["rule"]),
+                                format_func={"CR": "CR：急件 → 交期最緊", "PRIORITY": "PRIORITY：優先順序 → 先到",
+                                             "FIFO": "FIFO：先到先做"}.get)
+            pm_every = st.number_input("每幾批 PM（0 = 不排）", min_value=0, max_value=50, value=int(config["pmEvery"]))
+            if st.form_submit_button("套用", width="stretch"):
+                try:
+                    fab.configure_dispatch(enabled=enabled, rule=rule, pmEvery=int(pm_every))
+                    st.rerun()
+                except FabError as error:
+                    st.error(str(error))
+        with st.form("batch"):
+            count = st.number_input("一次投入幾批（最後一批是急件）", min_value=1, max_value=10, value=4)
+            st.caption("交期依序縮短：第 1 批最晚、越後面越緊，急件 5 分鐘。CR 會先做交期緊的，FIFO 照投入順序。")
+            if st.form_submit_button("投入", width="stretch"):
+                try:
+                    for i in range(int(count)):
+                        new_id = suggested_lot()
+                        hot = i == count - 1 and count > 1
+                        minutes = 5 if hot else (count - i) * 10
+                        fab.create_lot(new_id, new_id.replace("LOT", "FOUP", 1), 1 if hot else 3, due_in(minutes / 60))
+                    st.success(f"已投入 {count} 批" + ("（最後一批急件）" if count > 1 else ""))
+                    st.session_state["started"] = st.session_state.get("started", 0) + 1
+                except FabError as error:
+                    st.error(str(error))
 
     @st.fragment(run_every=REFRESH)
     def next_steps():
@@ -105,11 +168,14 @@ with st.sidebar:
             waiting = [lot for lot in fab.lots() if lot["state"] == "WAITING" and lot["stepIndex"] > 0]
         except FabError:
             waiting = []
-        if not waiting:
+        auto_now = bool((dispatch_config() or {}).get("enabled"))
+        if auto_now:
+            st.caption("自動派工中：下一站由派工決定")
+        elif not waiting:
             st.caption("沒有等待下一站的批次")
         for lot in waiting:
             label = f"{lot['lotId']} → {lot['operation']}" + ("（hold 中）" if lot["onHold"] else "")
-            if st.button(label, key=f"next-{lot['lotId']}", width="stretch", disabled=lot["onHold"]):
+            if st.button(label, key=f"next-{lot['lotId']}", width="stretch", disabled=lot["onHold"] or auto_now):
                 start(lot["lotId"])
 
     next_steps()
@@ -146,6 +212,7 @@ def service_row(snapshot, health):
         ("良率監控", status.get("yield", {}).get("state") == "ONLINE"),
         ("R2R", health.get("r2r") and status.get("r2r", {}).get("state") == "ONLINE"),
         ("MES", health["mes"]),
+        ("派工", health.get("dispatch") and status.get("dispatch", {}).get("state") == "ONLINE"),
     ]
     for column, (name, ok) in zip(st.columns(len(services)), services):
         column.markdown(f"**{name}**  \n{':green[● 在線]' if ok else ':red[○ 離線]'}")
@@ -185,7 +252,8 @@ def holds_panel(lots):
         st.caption("還沒有批次：從左邊開工")
         return
     table = pd.DataFrame([{
-        "批號": lot["lotId"], "FOUP": lot["carrierId"], "狀態": lot["state"], "站點": lot.get("operation") or "完成",
+        "批號": lot["lotId"], "優先": PRIORITIES.get(lot.get("priority"), lot.get("priority")),
+        "FOUP": lot["carrierId"], "狀態": lot["state"], "站點": lot.get("operation") or "完成",
         "配方": lot.get("ppid") or "", "hold": len(lot["activeHolds"]), "更新": short_time(lot["updatedAt"]),
     } for lot in sorted(lots, key=lambda l: l["updatedAt"], reverse=True)])
     st.dataframe(table, hide_index=True, width="stretch")
@@ -208,6 +276,33 @@ def holds_panel(lots):
                     st.toast(f"hold #{hold['holdId']} 已解除")
                 except FabError as error:
                     st.error(str(error))
+
+
+def dispatch_panel(dispatches):
+    st.subheader("派工")
+    try:
+        data = fab.dispatch_queue()
+    except FabError:
+        st.caption("派工服務連不上")
+        return
+    pm = (f"PM 中，還有 {data['pmRemainingSeconds']:.0f} 秒" if data["inPm"]
+          else f"每 {data['pmEvery']} 批 PM，已做 {data['sincePm']} 批" if data["pmEvery"] else "不排 PM")
+    st.markdown(f"**自動派工{'開' if data['enabled'] else '關'}**　規則 {data['rule']}　{pm}")
+    queue = data["queue"]
+    if queue:
+        st.dataframe(pd.DataFrame([{
+            "順位": row["rank"] or "—", "批號": row["lotId"], "站點": row["operation"],
+            "優先": PRIORITIES.get(row["priority"], row["priority"]), "交期": short_time(row.get("dueAt")),
+            "CR": row["criticalRatio"], "原因": row["reason"],
+        } for row in queue]), hide_index=True, width="stretch")
+    else:
+        st.caption("沒有等待這台機台的批次")
+    recent = [d for d in reversed(dispatches) if d["kind"] != "CONFIG_CHANGED"][:5]
+    if recent:
+        st.caption("最近的派工：" + "；".join(
+            f"{short_time(d['at'])} {d['lotId']} {d['operation']}（{d['reason']}）" if d["kind"] == "DISPATCHED"
+            else f"{short_time(d['at'])} {d['kind']} {d.get('lotId') or ''} {d['reason']}" for d in recent))
+    st.caption("CR =（交期 − 現在）÷ 剩餘加工時間，小於 1 表示趕不上交期。剩餘加工時間用實際觀察到的每站時間估。")
 
 
 def control_charts(measurements):
@@ -383,11 +478,12 @@ def dashboard():
         r2r_panel(snapshot["r2r"], snapshot["r2rResets"], snapshot["recommendations"])
         wafer_maps(snapshot["maps"])
     with right:
+        dispatch_panel(snapshot["dispatches"])
         holds_panel(lots)
         lot_history(lots)
     alarm_feed(snapshot["alarms"], snapshot["feed"])
 
 
 st.title("模擬晶圓廠")
-st.caption("機台 → EAP → FDC／良率監控／R2R → MES hold → EAP 暫停機台；track-in 時 R2R 調整蝕刻時間。全部是展示資料。")
+st.caption("機台 → EAP → FDC／良率監控／R2R → MES hold → EAP 暫停機台；派工決定下一批與 PM，track-in 時 R2R 調整蝕刻時間。全部是展示資料。")
 dashboard()

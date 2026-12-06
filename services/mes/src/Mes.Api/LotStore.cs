@@ -17,7 +17,10 @@ public sealed partial class LotService
             wafer_ids TEXT NOT NULL,
             pause_requested INTEGER NOT NULL,
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            priority INTEGER NOT NULL DEFAULT 3,
+            due_at TEXT,
+            waiting_since TEXT
         );
         CREATE INDEX IF NOT EXISTS lots_carrier ON lots (carrier_id, state);
         CREATE TABLE IF NOT EXISTS holds (
@@ -74,6 +77,18 @@ public sealed partial class LotService
         // WAL：讀取（API 查詢）不會被寫入擋住。
         Execute(db, null, "PRAGMA journal_mode = WAL;");
         Execute(db, null, Schema);
+        // 加入派工欄位之前建立的資料庫：補上欄位，等待起點先用最後更新時間。
+        var columns = new HashSet<string>();
+        using (var info = Command(db, null, "PRAGMA table_info(lots)"))
+        using (var reader = info.ExecuteReader())
+            while (reader.Read())
+                columns.Add(reader.GetString(1));
+        if (!columns.Contains("priority"))
+            Execute(db, null, "ALTER TABLE lots ADD COLUMN priority INTEGER NOT NULL DEFAULT 3");
+        if (!columns.Contains("due_at"))
+            Execute(db, null, "ALTER TABLE lots ADD COLUMN due_at TEXT");
+        if (!columns.Contains("waiting_since"))
+            Execute(db, null, "ALTER TABLE lots ADD COLUMN waiting_since TEXT; UPDATE lots SET waiting_since = updated_at;");
         Execute(db, null, "DELETE FROM processed_messages WHERE at < $cutoff",
             ("$cutoff", (clock.GetUtcNow() - ProcessedRetention).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
     }
@@ -113,7 +128,8 @@ public sealed partial class LotService
     private static List<Lot> QueryLots(SqliteConnection db, SqliteTransaction? tx, string where, params (string, object?)[] parameters)
     {
         using var command = Command(db, tx, $"""
-            SELECT lot_id, carrier_id, product, route_id, step_index, state, wafer_ids, pause_requested, created_at, updated_at
+            SELECT lot_id, carrier_id, product, route_id, step_index, state, wafer_ids, pause_requested, created_at, updated_at,
+                   priority, due_at, waiting_since
             FROM lots {where}
             """, parameters);
         using var reader = command.ExecuteReader();
@@ -121,7 +137,7 @@ public sealed partial class LotService
         while (reader.Read())
             list.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4),
                 reader.GetString(5), JsonSerializer.Deserialize<string[]>(reader.GetString(6))!, reader.GetInt64(7) != 0,
-                reader.GetString(8), reader.GetString(9)));
+                reader.GetString(8), reader.GetString(9), reader.GetInt32(10), Text(reader, 11), Text(reader, 12)));
         return list;
     }
 
@@ -160,9 +176,11 @@ public sealed partial class LotService
     {
         after = after with { UpdatedAt = Now() };
         Execute(db, tx, """
-            UPDATE lots SET step_index = $step, state = $state, pause_requested = $pause, updated_at = $now WHERE lot_id = $id
+            UPDATE lots SET step_index = $step, state = $state, pause_requested = $pause, updated_at = $now,
+                            priority = $priority, due_at = $due, waiting_since = $waiting
+            WHERE lot_id = $id
             """, ("$step", after.StepIndex), ("$state", after.State), ("$pause", after.PauseRequested ? 1 : 0), ("$now", after.UpdatedAt),
-            ("$id", before.LotId));
+            ("$priority", after.Priority), ("$due", after.DueAt), ("$waiting", after.WaitingSince), ("$id", before.LotId));
         return after;
     }
 

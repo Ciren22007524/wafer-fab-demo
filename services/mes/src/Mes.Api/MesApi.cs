@@ -91,6 +91,9 @@ public static class MesApi
             return Results.Json(View(lots, lots.TrackIn(lotId, step.Operation, "API")));
         });
 
+        app.MapPost("/lots/{lotId}/priority", (string lotId, PriorityRequest request) =>
+            Results.Json(View(lots, lots.ChangePriority(lotId, request))));
+
         app.MapGet("/lots/{lotId}/holds", (string lotId) => Results.Json(lots.Holds(lotId)));
         app.MapPost("/lots/{lotId}/holds", (string lotId, HoldRequest request) =>
         {
@@ -112,5 +115,6 @@ public static class MesApi
         onHold = lots.Holds(lot.LotId, activeOnly: true).Count > 0,
         activeHolds = lots.Holds(lot.LotId, activeOnly: true),
         lot.PauseRequested, lot.WaferIds, lot.CreatedAt, lot.UpdatedAt,
+        lot.Priority, lot.DueAt, lot.WaitingSince,
     };
 }

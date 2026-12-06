@@ -15,6 +15,7 @@ SERVICE_TOPICS = {
     "fab/fdc/status": "fdc",
     "fab/yield/status": "yield",
     "fab/r2r/status": "r2r",
+    "fab/dispatch/status": "dispatch",
 }
 FEED_KINDS = {
     "PROCESS_STARTED", "PROCESS_COMPLETED", "PROCESS_STATE", "ALARM_SET", "ALARM_CLEAR", "CONNECTION",
@@ -63,6 +64,8 @@ class FabState:
         self.r2r = defaultdict(lambda: deque(maxlen=self._points))
         self.r2r_resets = defaultdict(list)
         self.recommendations = deque(maxlen=20)
+        # 派工：每次派工、PM 的紀錄（排隊表另外用 HTTP 問派工服務）
+        self.dispatches = deque(maxlen=50)
 
     # ---------- 收訊 ----------
 
@@ -84,6 +87,8 @@ class FabState:
                 self._yield(event)
             elif topic.endswith("/r2r"):
                 self._r2r(event)
+            elif topic.endswith("/dispatch"):
+                self._dispatch(event)
 
     def _first_time(self, event_id):
         """重送（QoS 1、重連補收）的事件只算一次；沒有 ID 的照收。"""
@@ -217,6 +222,19 @@ class FabState:
             self.feed.append({"at": event.get("detectedAt"), "source": "R2R", "kind": kind, "severity": "INFO",
                               "lotId": event.get("lotId"), "waferId": None, "detail": detail})
 
+    def _dispatch(self, event):
+        if not self._first_time(event.get("dispatchEventId")):
+            return
+        self.counts["dispatch"] += 1
+        kind = event.get("kind")
+        record = {"at": event.get("at"), "kind": kind, "lotId": event.get("lotId"), "operation": event.get("operation"),
+                  "priority": event.get("priority"), "rule": event.get("rule"), "reason": event.get("reason")}
+        self.dispatches.append(record)
+        detail = (f"{event.get('operation')}（{event.get('rule')}：{event.get('reason')}）" if kind in ("DISPATCHED", "DISPATCH_FAILED")
+                  else event.get("reason") or "")
+        self.feed.append({"at": event.get("at"), "source": "DISPATCH", "kind": kind, "severity": "INFO",
+                          "lotId": event.get("lotId"), "waferId": None, "detail": detail})
+
     def classified(self, record):
         """良率監控的分類紀錄（WAFER_CLASSIFIED）：補上晶圓圖的形狀與信心。"""
         if record.get("kind") != "WAFER_CLASSIFIED":
@@ -241,6 +259,7 @@ class FabState:
                 "r2r": {key: [dict(p) for p in series] for key, series in self.r2r.items()},
                 "r2rResets": {key: [dict(r) for r in resets] for key, resets in self.r2r_resets.items()},
                 "recommendations": [dict(r) for r in self.recommendations],
+                "dispatches": [dict(d) for d in self.dispatches],
             }
 
 

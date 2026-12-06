@@ -143,3 +143,15 @@ def test_r2r_status_topic_maps_to_r2r():
     state = FabState()
     state.apply("fab/r2r/status", json.dumps({"state": "ONLINE", "service": "r2r"}))
     assert state.snapshot()["status"]["r2r"]["state"] == "ONLINE"
+
+def test_dispatch_events_are_recorded_once_and_shown_in_the_feed():
+    state = FabState()
+    event = {"dispatchEventId": "d1", "kind": "DISPATCHED", "at": "2026-12-06T01:00:00.000Z", "equipmentId": "ETCH-DEMO-01",
+             "rule": "CR", "reason": "急件、已等 0.5 分", "lotId": "LOT-1005", "operation": "1100-MAIN-ETCH", "priority": 1}
+    state.apply("fab/etch/ETCH-DEMO-01/dispatch", json.dumps(event, ensure_ascii=False))
+    state.apply("fab/etch/ETCH-DEMO-01/dispatch", json.dumps(event, ensure_ascii=False))
+    state.apply("fab/dispatch/status", json.dumps({"state": "ONLINE", "service": "dispatch", "at": "x"}))
+    snapshot = state.snapshot()
+    assert [(d["kind"], d["lotId"], d["priority"]) for d in snapshot["dispatches"]] == [("DISPATCHED", "LOT-1005", 1)]
+    assert snapshot["feed"][-1]["detail"] == "1100-MAIN-ETCH（CR：急件、已等 0.5 分）"
+    assert snapshot["status"]["dispatch"]["state"] == "ONLINE"

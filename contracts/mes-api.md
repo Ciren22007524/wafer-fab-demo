@@ -12,6 +12,7 @@ MES 管批次（一個 FOUP 一批）、路線、過站、hold／release 與履�
 | 良率監控 → MES | MQTT `fab/+/+/yield`（[yield-events.md](yield-events.md)） | `HOLD_LOT` → `YIELD_PATTERN` hold |
 | MES → R2R | R2R 的 HTTP `POST /recommendations`（[r2r.md](r2r.md)） | track-in 前取每個 chamber 的配方參數（啟動時給 `--r2r-url` 才啟用） |
 | R2R → MES | MQTT `fab/+/+/r2r`（[r2r.md](r2r.md)） | `HOLD_LOT` → `R2R_OOS` hold；`R2R_ALARM`、`R2R_WARNING` 記履歷 |
+| 派工 → MES | HTTP `GET /lots`、`POST /lots/{lotId}/track-in`（[dispatch.md](dispatch.md)） | 依 `priority`、`dueAt`、`waitingSince` 決定下一批並 track-in |
 
 所有批號、片號與數值都是展示資料。
 
@@ -24,6 +25,8 @@ MES 管批次（一個 FOUP 一批）、路線、過站、hold／release 與履�
 | `COMPLETED` | 走完整條路線 |
 
 hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`activeHolds`），有 hold 時不能 track-in。
+
+派工用的欄位：`priority` 1（急件）～5，預設 3；`dueAt` 交期（ISO 8601，存成 UTC）；`waitingSince` 開始在目前這一站等待的時間（建立批次或上一站 track-out 時設定）。加入這些欄位之前建立的資料庫，啟動時自動補欄位（`waitingSince` 先用最後更新時間）。
 
 展示路線 `ETCH-DEMO`：
 
@@ -41,8 +44,9 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
 | --- | --- | --- | --- |
 | GET | `/health` | `{service, mqtt, applied, pendingOutbox}` | |
 | GET | `/routes` | 路線與各站 | |
-| POST | `/lots` | `{lotId, carrierId, waferCount 或 waferIds, product?, routeId?}`；新建 201，同內容重送 200 | 400 `invalid_lot`、409 `lot_exists`、`carrier_in_use` |
-| GET | `/lots?state=`、`/lots/{lotId}` | 批次、目前站別、`activeHolds` | 404 `unknown_lot` |
+| POST | `/lots` | `{lotId, carrierId, waferCount 或 waferIds, product?, routeId?, priority?, dueAt?}`；新建 201，同內容重送 200 | 400 `invalid_lot`、`invalid_priority`、`invalid_due_at`、409 `lot_exists`、`carrier_in_use` |
+| GET | `/lots?state=`、`/lots/{lotId}` | 批次、目前站別、`activeHolds`、`priority`、`dueAt`、`waitingSince` | 404 `unknown_lot` |
+| POST | `/lots/{lotId}/priority` | `{priority?, dueAt?, changedBy?, comment?}`：改優先順序或交期，記履歷 `PRIORITY` | 400 `invalid_priority`、409 `lot_completed` |
 | GET | `/lots/{lotId}/history` | 履歷（依時間） | |
 | POST | `/lots/{lotId}/track-in` | 向 R2R 取參數（有設定時）、登記給 EAP（含 `recipeParameters`）並開工，成功才記 track-in | 409 `not_waiting`、`lot_on_hold`、`eap_rejected`（附 EAP 回覆）；502 EAP 連不上 |
 | GET／POST | `/lots/{lotId}/holds` | 列出／新增 hold `{reasonCode, comment?, waferId?}` | 409 `lot_completed` |

@@ -117,6 +117,19 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Priority_and_due_date_through_the_api()
+    {
+        var (_, created) = await Send(HttpMethod.Post, "lots",
+            new { lotId = "LOT-0001", carrierId = "FOUP-0001", waferCount = 3, dueAt = "2026-12-06T00:00:00Z" });
+        Assert.Equal((3, "2026-12-06T00:00:00.000Z"), (created.GetProperty("priority").GetInt32(), created.GetProperty("dueAt").GetString()));
+        Assert.False(string.IsNullOrEmpty(created.GetProperty("waitingSince").GetString()));
+        var (status, raised) = await Send(HttpMethod.Post, "lots/LOT-0001/priority", new { priority = 1, changedBy = "planner.a" });
+        Assert.Equal((HttpStatusCode.OK, 1), (status, raised.GetProperty("priority").GetInt32()));
+        var (bad, error) = await Send(HttpMethod.Post, "lots/LOT-0001/priority", new { priority = 9 });
+        Assert.Equal((HttpStatusCode.BadRequest, "invalid_priority"), (bad, error.GetProperty("error").GetString()));
+    }
+
+    [Fact]
     public async Task Invalid_json_is_a_bad_request()
     {
         using var content = new StringContent("{not json", System.Text.Encoding.UTF8, "application/json");

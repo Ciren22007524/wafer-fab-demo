@@ -102,3 +102,21 @@ def test_maintenance_cleans_the_chamber_then_resets_r2r():
         ("POST", "maintenance", {"chamber": "PM1"}, False),
         ("POST", "threads/reset", {"equipmentId": "ETCH-DEMO-01", "chamber": "PM1", "reason": "PM clean"}, "r" * 32),
     ]
+
+def test_create_lot_and_dispatch_config_calls():
+    calls = []
+
+    class Recorder(FabClient):
+        def _call(self, method, url, body=None, auth=False):
+            calls.append((method, url.split("/", 3)[3], body, auth))
+            return {}
+
+    fab = Recorder(token="m" * 32, dispatch_token="d" * 32)
+    fab.create_lot("LOT-1", "FOUP-1", priority=1, due_at="2026-12-06T00:00:00Z")
+    fab.create_lot("LOT-2", "FOUP-2")
+    fab.configure_dispatch(enabled=True, rule="CR", pmEvery=None)
+    assert calls == [
+        ("POST", "lots", {"lotId": "LOT-1", "carrierId": "FOUP-1", "waferCount": 25, "priority": 1, "dueAt": "2026-12-06T00:00:00Z"}, True),
+        ("POST", "lots", {"lotId": "LOT-2", "carrierId": "FOUP-2", "waferCount": 25, "priority": 3}, True),
+        ("POST", "config", {"enabled": True, "rule": "CR"}, "d" * 32),
+    ]

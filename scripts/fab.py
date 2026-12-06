@@ -1,4 +1,4 @@
-"""一鍵啟動整座模擬晶圓廠：broker、模擬機台、EAP、FDC、良率監控、R2R、MES、儀表板（8 個服務）。
+"""一鍵啟動整座模擬晶圓廠：broker、模擬機台、EAP、FDC、良率監控、R2R、MES、派工、儀表板（9 個服務）。
 
     poetry run python scripts/fab.py [--fresh] [--no-dashboard] [--tick-ms 300] [--baseline 8]
 
@@ -30,6 +30,7 @@ DEMO_TOKENS = {
     "EAP_SERVICE_TOKEN": "demo-token-at-least-32-characters-long",
     "MES_SERVICE_TOKEN": "mes-demo-token-at-least-32-characters",
     "R2R_SERVICE_TOKEN": "r2r-demo-token-at-least-32-characters",
+    "DISPATCH_SERVICE_TOKEN": "dispatch-demo-token-at-least-32-chars",
 }
 WINDOWS = os.name == "nt"
 
@@ -207,6 +208,11 @@ def services(args, status):
         Service("mes", dotnet + ["services/mes/src/Mes.Api", "--", "--mqtt", broker, "--db", str(OUT / "mes.db"),
                                  "--r2r-url", "http://127.0.0.1:8087"],
                 lambda: http_json("http://127.0.0.1:8086/health") is not None, ports=[8086], url="http://127.0.0.1:8086/health"),
+        Service("dispatch", [py, "services/dispatch/dispatch_service.py", "--broker", broker, "--http", "127.0.0.1:8088",
+                             "--pm-every", str(args.pm_every), "--pm-seconds", str(args.pm_seconds),
+                             "--log", str(OUT / "dispatch-events.jsonl")] + (["--enabled"] if args.dispatch else []),
+                lambda: http_json("http://127.0.0.1:8088/health") is not None and status.online("fab/dispatch/status"),
+                ports=[8088], url="http://127.0.0.1:8088/health"),
     ]
     if not model.exists():
         print(f"  找不到 {model.relative_to(ROOT)}，不啟動良率監控（先依 defect-inspection README 訓練 CNN）")
@@ -229,6 +235,9 @@ def main(argv=None):
     parser.add_argument("--tick-ms", type=int, default=300, help="模擬機台每個動作的間隔")
     parser.add_argument("--baseline", type=int, default=8, help="FDC Phase I 的筆數")
     parser.add_argument("--skip-build", action="store_true", help="不先建置 .NET 專案")
+    parser.add_argument("--dispatch", action="store_true", help="啟動時就打開自動派工（預設關閉，可在儀表板打開）")
+    parser.add_argument("--pm-every", type=int, default=6, help="自動派工時每幾批做一次 PM，0 = 不排")
+    parser.add_argument("--pm-seconds", type=float, default=30, help="PM 停機秒數")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True, errors="replace")  # 導到檔案時即時輸出；主控台編碼不支援的符號不讓它當掉
     job = kill_children_with_me()  # noqa: F841（handle 要活到 launcher 結束）

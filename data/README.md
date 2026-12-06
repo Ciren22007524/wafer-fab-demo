@@ -22,3 +22,17 @@
 - 來源：UCI Machine Learning Repository 的「SECOM」資料集（McCann & Johnston, 2008），CC BY 4.0。
 - 下載解壓後把兩個檔案放成：`data/secom/secom.data`、`data/secom/secom_labels.data`（合計約 5 MB）。
 - 給 `services/fdc/secom.py` 驗證 PCA 異常偵測用。
+
+## LAM 9600 金屬蝕刻資料（`lam/`）
+
+- 內容：129 片晶圓的蝕刻過程感測器資料（108 片正常、21 片故意調偏 TCP／RF 功率、壓力、氣體流量或 He chuck），
+  分屬三次實驗（29、31、33）。三個 MATLAB 檔：機台參數（`MACHINE_Data.mat`，2.1 MB）、RF 監測（`RFM_DATA.mat`，1.9 MB）、
+  光譜（`OES_DATA.mat`，4.7 MB）。原始資料來自 SEMATECH J-88 計畫（Texas Instruments）。
+- 來源：Eigenvector Research 的「Metal Etch Data for Fault Detection Evaluation」（eigenvector.com/data/Etch），
+  網頁上沒有寫授權條款。
+- 論文：B.M. Wise, N.B. Gallagher, S.W. Butler, D.D. White, Jr., G.G. Barna, "A Comparison of Principal Components Analysis,
+  Multi-way Principal Components Analysis, Tri-linear Decomposition and Parallel Factor Analysis for Fault Detection in a
+  Semiconductor Etch Process," *Journal of Chemometrics*, 13, 379–396, 1999.
+- 下載三個檔案放成 `data/lam/MACHINE_Data.mat`、`data/lam/RFM_DATA.mat`、`data/lam/OES_DATA.mat`。
+  只有 `MACHINE_Data.mat` 也能跑，其他兩種感測器會略過。
+- 給 `services/fdc/lam_etch.py` 驗證多變量 FDC 用。

@@ -24,9 +24,10 @@ class FabError(Exception):
 
 class FabClient:
     def __init__(self, mes="http://127.0.0.1:8086", equipment="http://127.0.0.1:8084", eap="http://127.0.0.1:8085",
-                 token="", timeout=3, sleep=time.sleep, clock=time.monotonic, r2r="http://127.0.0.1:8087", r2r_token=""):
-        self.mes, self.equipment, self.eap, self.r2r = mes, equipment, eap, r2r
-        self.token, self.r2r_token = token, r2r_token
+                 token="", timeout=3, sleep=time.sleep, clock=time.monotonic, r2r="http://127.0.0.1:8087", r2r_token="",
+                 dispatch="http://127.0.0.1:8088", dispatch_token=""):
+        self.mes, self.equipment, self.eap, self.r2r, self.dispatch = mes, equipment, eap, r2r, dispatch
+        self.token, self.r2r_token, self.dispatch_token = token, r2r_token, dispatch_token
         self.timeout = timeout
         self._sleep, self._clock = sleep, clock
 
@@ -61,6 +62,9 @@ class FabClient:
     def r2r_call(self, method, path, body=None):
         return self._call(method, f"{self.r2r}/{path}", body, auth=self.r2r_token)
 
+    def dispatch_call(self, method, path, body=None):
+        return self._call(method, f"{self.dispatch}/{path}", body, auth=self.dispatch_token)
+
     def probe(self, url):
         try:
             return self._call("GET", url)
@@ -73,7 +77,9 @@ class FabClient:
         eap = self.probe(f"{self.eap}/health")
         mes = self.probe(f"{self.mes}/health")
         r2r = self.probe(f"{self.r2r}/health")
+        dispatch = self.probe(f"{self.dispatch}/health")
         return {
+            "dispatch": bool(dispatch and dispatch.get("mqtt")),
             "equipment": equipment is not None,
             "eap": bool(eap and eap.get("online")),
             "mes": mes is not None,
@@ -112,6 +118,21 @@ class FabClient:
     def r2r_threads(self):
         return self.r2r_call("GET", "threads")
 
+    def create_lot(self, lot_id, carrier_id, priority=3, due_at=None, wafer_count=25):
+        body = {"lotId": lot_id, "carrierId": carrier_id, "waferCount": wafer_count, "priority": priority}
+        if due_at:
+            body["dueAt"] = due_at
+        return self.mes_call("POST", "lots", body)
+
+    def dispatch_queue(self):
+        return self.dispatch_call("GET", "queue")
+
+    def dispatch_decisions(self):
+        return self.dispatch_call("GET", "decisions")
+
+    def configure_dispatch(self, **config):
+        return self.dispatch_call("POST", "config", {k: v for k, v in config.items() if v is not None})
+
     def release(self, lot_id, hold_id, comment, released_by="engineer.dashboard"):
         return self.mes_call("POST", f"lots/{lot_id}/holds/{hold_id}/release", {"releasedBy": released_by, "comment": comment})
 
@@ -122,7 +143,7 @@ class FabClient:
                 raise FabError(f"等不到：{what}")
             self._sleep(interval)
 
-    def run_lot(self, lot_id, carrier_id=None, progress=print):
+    def run_lot(self, lot_id, carrier_id=None, progress=print, priority=3, due_at=None):
         """建立批次（如果還沒有）→ 放上 FOUP → track-in。批次是 WAITING 才能開工（也就是下一站）。"""
         try:
             lot = self.lot(lot_id)
@@ -131,7 +152,7 @@ class FabClient:
         if lot is None:
             if not carrier_id:
                 raise FabError("新批次要給 FOUP 編號")
-            lot = self.mes_call("POST", "lots", {"lotId": lot_id, "carrierId": carrier_id, "waferCount": 25})
+            lot = self.create_lot(lot_id, carrier_id, priority, due_at)
             progress(f"MES 建立 {lot_id}（{carrier_id}，25 片）")
         if lot["state"] != "WAITING":
             raise FabError(f"{lot_id} 是 {lot['state']}，不能開工")

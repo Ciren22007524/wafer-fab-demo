@@ -17,8 +17,8 @@ dependencies = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["services/fdc/tests", "services/analytics/tests", "services/dashboard/tests", "services/r2r/tests"]
-pythonpath = ["services/fdc", "services/analytics", "services/defect-inspection", "services/dashboard", "services/r2r"]
+testpaths = ["services/fdc/tests", "services/analytics/tests", "services/dashboard/tests", "services/r2r/tests", "services/dispatch/tests"]
+pythonpath = ["services/fdc", "services/analytics", "services/defect-inspection", "services/dashboard", "services/r2r", "services/dispatch"]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]

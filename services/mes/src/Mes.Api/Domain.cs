@@ -27,10 +27,14 @@ public static class Routes
     public static readonly IReadOnlyDictionary<string, Route> All = new Dictionary<string, Route> { [EtchDemo.RouteId] = EtchDemo };
 }
 
-/// <summary>一個 FOUP 一批，片號依 slot 由小到大。StepIndex 等於路線長度時表示已完成。</summary>
+/// <summary>
+/// 一個 FOUP 一批，片號依 slot 由小到大。StepIndex 等於路線長度時表示已完成。
+/// Priority（1 急件～5）、DueAt（交期）給派工用；WaitingSince 是開始在目前這一站等待的時間（建立或上一站 track-out）。
+/// </summary>
 public sealed record Lot(
     string LotId, string CarrierId, string Product, string RouteId, int StepIndex, string State,
-    IReadOnlyList<string> WaferIds, bool PauseRequested, string CreatedAt, string UpdatedAt)
+    IReadOnlyList<string> WaferIds, bool PauseRequested, string CreatedAt, string UpdatedAt,
+    int Priority = LotService.DefaultPriority, string? DueAt = null, string? WaitingSince = null)
 {
     public Route Route => Routes.All[RouteId];
     public RouteStep? Step => StepIndex < Route.Steps.Count ? Route.Steps[StepIndex] : null;
