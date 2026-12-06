@@ -1,0 +1,108 @@
+# 一鍵啟動與儀表板
+
+把整座模擬廠（7 個服務）用一個指令跑起來，在一個畫面上看完整的閉環：
+機台加工 → EAP 事件 → FDC 管制圖／良率監控判異 → MES hold → EAP 暫停機台 → 工程師在畫面上解除 → 繼續加工。
+所有機台、批號、片號與數值都是展示資料。
+
+## 啟動
+
+需要 Python（`poetry install`）與 .NET 10 SDK。良率監控需要 `output/wafer_cnn.pt`
+（見 [defect-inspection](../defect-inspection/README.md)），沒有時 launcher 會略過它，其餘照常。
+
+```powershell
+poetry run python scripts/fab.py --fresh
+```
+
+```text
+啟動
+  ✓ broker       0.8 s  mqtt://127.0.0.1:1883
+  ✓ equipment    1.1 s  http://127.0.0.1:8084/state
+  ✓ eap          3.0 s  http://127.0.0.1:8085/health
+  ✓ fdc          2.4 s
+  ✓ yield        5.4 s
+  ✓ mes          1.1 s  http://127.0.0.1:8086/health
+  ✓ dashboard    1.5 s  http://127.0.0.1:8501
+全部就緒。紀錄在 output\fab\logs，Ctrl+C 停止。
+```
+
+| 參數 | 說明 |
+| --- | --- |
+| `--fresh` | 先刪掉 `output/fab`（上次的 MES 資料庫、事件紀錄、各服務的 log） |
+| `--no-dashboard` | 不啟動儀表板（例如要跑 `services/*/demo.ps1`） |
+| `--tick-ms` | 模擬機台每個動作的間隔，預設 300 |
+| `--baseline` | FDC Phase I 的筆數，預設 8（展示用，正式應該 30 以上；太少會有誤報，見 [FDC README](../fdc/README.md)） |
+| `--skip-build` | 不先 `dotnet build` |
+
+launcher 做的事：
+
+- **依序、等就緒**：HTTP 服務看 health（EAP 還要已經和機台完成 HSMS 交握），FDC 和良率監控看 MQTT 上 retained 的
+  `ONLINE`。任何一個沒起來就印出它 log 的最後幾行、全部停掉。
+- **開始前檢查連接埠**：1883、5000、8084、8085、8086、8501 被占用就不啟動（通常是上次的服務還在）。
+- **停止**：Ctrl+C 依相反順序送 Ctrl+Break，讓服務正常結束（MES 關資料庫、FDC／良率監控發布 `OFFLINE`），
+  5 秒沒結束才強制結束。
+- **不留孤兒行程（Windows）**：launcher 把自己放進 job object（`KILL_ON_JOB_CLOSE`），之後啟動的服務都在同一個 job 裡，
+  連 `dotnet run` 再開的程式也是。launcher 被強制結束或直接關掉視窗時，系統會一併結束所有服務。
+- service token 用 README 裡的展示值；環境變數 `MES_SERVICE_TOKEN`、`EAP_SERVICE_TOKEN` 有設就用環境變數。
+
+各服務的輸出在 `output/fab/logs/{服務}.log`，FDC 與良率監控的事件另外記在 `output/fab/*-events.jsonl`。
+
+## 畫面
+
+由上到下：
+
+1. **服務狀態**：broker、模擬機台、EAP、FDC、良率監控、MES 是否在線。
+2. **機台**：製程狀態（`EXECUTING`／`PAUSED`…）、批次、進度、load port、注入中的故障、每個 chamber 正在加工哪一片。
+3. **FDC 管制圖**：每個 chamber 一張，每片一點。ALARM（超出 3σ）用紅色菱形、WARNING（趨勢規則）用黃色三角形，
+   不只靠顏色；滑鼠移上去看片號、配方、數值、界限與觸發的規則。灰色線是 FDC 的中心線與 3σ 界限，每個配方一段。
+4. **晶圓圖**：EAP 用 Stream 12 取回的最近 16 片，加上 CNN 的形狀與信心；觸發良率警報的晶圓標 ⚠。
+5. **批次與 hold**（MES）：每筆未解除的 hold 可以填處置說明、按「解除」；批次履歷可展開。
+6. **FDC／良率警報**與機台事件（製程狀態、警報、配方與載具檢查）。
+
+左邊的操作：
+
+- **新批次**：建立批次 → 放上 FOUP → EAP 比對 FOUP 與批次 → track-in，進度逐步顯示。批號預設是下一個沒用過的號碼。
+- **下一站**：列出做完一站、等下一站的批次，一個按鈕完成「取下 FOUP → 再放上 → track-in」。有 hold 時不能按。
+- **故障注入**：`drift`、`measurement`（FDC 會抓到）、`focus-ring`（只有良率監控抓得到）、`jam`、`clear`。
+
+### 資料從哪裡來
+
+| 畫面 | 來源 |
+| --- | --- |
+| 機台、load port | 模擬機台 `GET /state`（展示用的控制介面） |
+| 批次、hold、履歷 | MES API（Bearer token） |
+| 管制圖、晶圓圖、警報、機台事件 | 訂閱 MQTT `fab/#`（固定 client id、`clean_session=False`、依 ID 去重） |
+| 晶圓圖的形狀與信心 | 良率監控的分類紀錄 `output/fab/yield-events.jsonl`（`WAFER_CLASSIFIED` 不發布到 MQTT） |
+
+儀表板只顯示、不判斷：管制界限取自 FDC 事件裡的 `limits`，形狀取自良率監控的分類結果，
+不自己重算，畫面才不會和真正下判斷的服務不一致。代價是 FDC 只在判異時帶界限，所以第一次判異之前管制圖上沒有界限線。
+
+## 實測
+
+用 launcher 啟動後，全部在儀表板上操作：
+
+| 操作 | 結果 |
+| --- | --- |
+| 新批次 LOT-1001 | 建立 → 放上 FOUP-1001 → 比對通過 → track-in 1100-MAIN-ETCH |
+| 注入 `focus-ring`，第一站做完後按「下一站」 | 取下、再放上 FOUP-1001 → track-in 1200-OVER-ETCH |
+| （自動） | PM2 第 02、04、06 片是 Edge-Ring（信心 0.97、0.86、0.93）→ `YIELD_PATTERN` hold #1 → 機台 `PAUSED`；壓力全程在界限內 |
+| 注入 `clear`，填「focus ring replaced on PM2」解除 | 機台 `EXECUTING`，第二站做完 → `COMPLETED` |
+| 新批次 LOT-1002，注入 `drift` | PM1 30.978 mTorr 超出 3σ（29.979–30.749）→ `FDC_OOC` hold #2 → `PAUSED`，管制圖上該點為紅色菱形 |
+| 解除、按「下一站」 | 第二站開工 |
+
+停止：Ctrl+Break 後 5.5 秒內 7 個服務依序結束，沒有殘留行程；
+只強制結束 launcher（不含子行程）時，job object 也讓 7 個服務全部結束。
+
+## 測試
+
+```powershell
+poetry run pytest services/dashboard/tests
+```
+
+16 個測試：
+
+- 即時資料：每個 chamber 的量測編號、事件去重、FDC 事件標記對應的點並補上同配方的界限、晶圓圖解碼與分類、良率警報標記、
+  只留最近幾片、服務狀態、壞訊息、機台事件、JSONL 只讀完整的新行（含檔案重建）。
+- 操作：新批次建立 → 放 FOUP → track-in、下一站先取下 FOUP、不能開工的情況（批次不是 WAITING、有 hold、機台忙）不會 track-in、
+  逾時、未知故障不呼叫機台。
+
+launcher 與畫面本身沒有自動化測試，以上面的實測驗證。

@@ -1,0 +1,245 @@
+"""儀表板的即時資料：訂閱 fab/#，把 EAP、FDC、良率事件整理成畫面要用的樣子。
+
+只看、不判斷：管制界限來自 FDC 事件裡的 limits，缺陷形狀來自良率監控的分類紀錄（JSONL），
+儀表板自己不重算，畫面和真正做判斷的服務才不會不一致。
+"""
+import json
+import threading
+from collections import OrderedDict, defaultdict, deque
+from pathlib import Path
+
+import paho.mqtt.client as mqtt
+
+SERVICE_TOPICS = {
+    "fab/fdc/status": "fdc",
+    "fab/yield/status": "yield",
+}
+FEED_KINDS = {
+    "PROCESS_STARTED", "PROCESS_COMPLETED", "PROCESS_STATE", "ALARM_SET", "ALARM_CLEAR", "CONNECTION",
+    "RMS_CHECK", "CARRIER_CHECK",
+}
+
+
+def decode_map(lines):
+    """EAP 晶圓圖字串 → 0 晶圓外、1 良品、2 缺陷（和 WM-811K 相同）。"""
+    codes = {".": 0, "1": 1, "X": 2}
+    return [[codes.get(ch, 0) for ch in line] for line in lines]
+
+
+def _describe(event):
+    kind = event.get("kind")
+    if kind == "PROCESS_STATE":
+        return f"機台 {event.get('processState')}"
+    if kind in ("PROCESS_STARTED", "PROCESS_COMPLETED"):
+        return f"{event.get('lotId')} {event.get('ppid', '')}".strip()
+    if kind in ("ALARM_SET", "ALARM_CLEAR"):
+        return f"ALID {event.get('alid')} {event.get('alarmText', '')}".strip()
+    if kind == "CONNECTION":
+        return "HSMS 連線" if event.get("connected") else "HSMS 斷線"
+    if kind in ("RMS_CHECK", "CARRIER_CHECK"):
+        return "通過" if event.get("ok") else f"未通過：{event.get('reason', '')}"
+    return ""
+
+
+class FabState:
+    """執行緒安全：MQTT 的背景執行緒呼叫 apply()，畫面用 snapshot() 讀一份複本。"""
+
+    def __init__(self, points=300, alarms=200, maps=48, feed=200):
+        self._lock = threading.Lock()
+        self._seen = OrderedDict()
+        self._points = points
+        self.status = {}
+        self.measurements = defaultdict(lambda: deque(maxlen=self._points))
+        self.limits = {}
+        self.ppid = {}
+        self.alarms = deque(maxlen=alarms)
+        self.maps = OrderedDict()
+        self.max_maps = maps
+        self.feed = deque(maxlen=feed)
+        self.counts = defaultdict(int)
+
+    # ---------- 收訊 ----------
+
+    def apply(self, topic, payload):
+        try:
+            event = json.loads(payload)
+        except (ValueError, UnicodeDecodeError):
+            return
+        if not isinstance(event, dict):
+            return
+        with self._lock:
+            if topic.endswith("/status"):
+                self._status(topic, event)
+            elif topic.endswith("/events"):
+                self._eap(event)
+            elif topic.endswith("/fdc"):
+                self._fdc(event)
+            elif topic.endswith("/yield"):
+                self._yield(event)
+
+    def _first_time(self, event_id):
+        """重送（QoS 1、重連補收）的事件只算一次；沒有 ID 的照收。"""
+        if not event_id:
+            return True
+        if event_id in self._seen:
+            return False
+        self._seen[event_id] = None
+        if len(self._seen) > 5000:
+            self._seen.popitem(last=False)
+        return True
+
+    def _status(self, topic, event):
+        name = SERVICE_TOPICS.get(topic) or ("eap" if topic.count("/") == 3 else topic)
+        self.status[name] = {"state": event.get("state"), "at": event.get("at")}
+
+    def _eap(self, event):
+        if not self._first_time(event.get("eventId")):
+            return
+        kind = event.get("kind")
+        self.counts["events"] += 1
+        at = event.get("equipmentTime") or event.get("receivedAt")
+        equipment = event.get("equipmentId")
+        if kind == "PROCESS_STARTED":
+            self.ppid[(equipment, event.get("lotId"))] = event.get("ppid")
+        elif kind == "MEASUREMENT" and isinstance(event.get("value"), (int, float)):
+            key = (equipment, event.get("location"))
+            series = self.measurements[key]
+            ppid = self.ppid.get((equipment, event.get("lotId")))
+            limits = self.limits.get((*key, ppid), {})
+            series.append({
+                "n": (series[-1]["n"] + 1) if series else 1,
+                "at": at, "eventId": event.get("eventId"), "equipmentId": equipment, "chamber": event.get("location"),
+                "ppid": ppid, "lotId": event.get("lotId"), "waferId": event.get("waferId"), "slot": event.get("slot"),
+                "value": event["value"], "unit": event.get("unit"),
+                "center": limits.get("center"), "ucl": limits.get("ucl"), "lcl": limits.get("lcl"),
+                "fdc": None, "rules": "",
+            })
+        elif kind == "WAFER_MAP" and event.get("waferMap"):
+            wafer = event.get("waferId")
+            previous = self.maps.pop(wafer, {})
+            self.maps[wafer] = {
+                **previous, "waferId": wafer, "lotId": event.get("lotId"), "equipmentId": equipment,
+                "chamber": event.get("location"), "defectDies": event.get("defectDies"), "at": at,
+                "map": decode_map(event["waferMap"]),
+            }
+            while len(self.maps) > self.max_maps:
+                self.maps.popitem(last=False)
+        if kind in FEED_KINDS:
+            severity = "ALARM" if kind == "ALARM_SET" or event.get("ok") is False else "INFO"
+            self.feed.append({"at": at, "source": "EAP", "kind": kind, "severity": severity,
+                              "lotId": event.get("lotId"), "waferId": event.get("waferId"), "detail": _describe(event)})
+
+    def _fdc(self, event):
+        if not self._first_time(event.get("fdcEventId")):
+            return
+        self.counts["fdc"] += 1
+        key = (event.get("equipmentId"), event.get("chamber"), event.get("ppid"))
+        if event.get("limits"):
+            self.limits[key] = event["limits"]
+        source = (event.get("source") or {}).get("eventId")
+        for point in self.measurements.get(key[:2], ()):
+            if point["eventId"] == source:
+                point["fdc"] = event.get("severity")
+                point["rules"] = ", ".join(r.get("rule", "") for r in event.get("rules", []))
+            # 界限是 Phase I 結束後才有的：補到同配方、還沒有界限的點上，管制圖才畫得出整條線
+            if point["ppid"] == key[2] and point["ucl"] is None and event.get("limits"):
+                point.update(center=event["limits"].get("center"), ucl=event["limits"].get("ucl"), lcl=event["limits"].get("lcl"))
+        rules = ", ".join(r.get("rule", "") for r in event.get("rules", []))
+        self.alarms.append({
+            "at": event.get("detectedAt"), "source": "FDC", "kind": event.get("kind"), "severity": event.get("severity"),
+            "equipmentId": event.get("equipmentId"), "chamber": event.get("chamber"), "lotId": event.get("lotId"),
+            "waferId": event.get("waferId"), "action": event.get("action"),
+            "detail": f"{event.get('parameter')} {event.get('value')} {event.get('unit', '')} {rules}".strip(),
+        })
+
+    def _yield(self, event):
+        if not self._first_time(event.get("yieldEventId")):
+            return
+        self.counts["yield"] += 1
+        window = event.get("window") or {}
+        for wafer in window.get("wafers", []):
+            if wafer in self.maps:
+                self.maps[wafer]["alarm"] = True
+        self.alarms.append({
+            "at": event.get("detectedAt"), "source": "YIELD", "kind": event.get("kind"), "severity": event.get("severity"),
+            "equipmentId": event.get("equipmentId"), "chamber": event.get("chamber"), "lotId": event.get("lotId"),
+            "waferId": event.get("waferId"), "action": event.get("action"),
+            "detail": f"{event.get('pattern')} {window.get('hits')}/{window.get('size')} 片，信心 {event.get('confidence')}",
+        })
+
+    def classified(self, record):
+        """良率監控的分類紀錄（WAFER_CLASSIFIED）：補上晶圓圖的形狀與信心。"""
+        if record.get("kind") != "WAFER_CLASSIFIED":
+            return
+        with self._lock:
+            wafer = self.maps.get(record.get("waferId"))
+            if wafer is not None:
+                wafer.update(pattern=record.get("pattern"), predicted=record.get("predicted"),
+                             confidence=record.get("confidence"))
+
+    # ---------- 給畫面 ----------
+
+    def snapshot(self):
+        with self._lock:
+            return {
+                "status": dict(self.status),
+                "measurements": {key: [dict(p) for p in series] for key, series in self.measurements.items()},
+                "alarms": [dict(a) for a in self.alarms],
+                "maps": [dict(m) for m in self.maps.values()],
+                "feed": [dict(f) for f in self.feed],
+                "counts": dict(self.counts),
+            }
+
+
+class JsonlTail:
+    """一直讀檔案新增的行（良率監控的 --log）。檔案被重建（變小）時從頭讀。"""
+
+    def __init__(self, path):
+        self.path = Path(path) if path else None
+        self._offset = 0
+        self._partial = b""
+
+    def read(self):
+        if not self.path or not self.path.exists():
+            return []
+        size = self.path.stat().st_size
+        if size < self._offset:
+            self._offset, self._partial = 0, b""
+        with self.path.open("rb") as f:
+            f.seek(self._offset)
+            data = self._partial + f.read()
+            self._offset = f.tell()
+        *lines, self._partial = data.split(b"\n")
+        records = []
+        for line in lines:
+            try:
+                records.append(json.loads(line))
+            except ValueError:
+                continue
+        return records
+
+
+class FabSubscriber:
+    """MQTT 訂閱：固定 client id、clean_session=False，儀表板重新整理或短暫斷線不會漏事件。"""
+
+    def __init__(self, state, host="127.0.0.1", port=1883, client_id="fab-dashboard"):
+        self.state = state
+        self.connected = False
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=False)
+        self.client.on_connect = self._on_connect
+        self.client.on_disconnect = self._on_disconnect
+        self.client.on_message = lambda c, u, message: state.apply(message.topic, message.payload)
+        self.client.reconnect_delay_set(1, 10)
+        self.client.connect_async(host, port)
+        self.client.loop_start()
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties):
+        self.connected = not reason_code.is_failure
+        client.subscribe("fab/#", qos=1)
+
+    def _on_disconnect(self, *args):
+        self.connected = False
+
+    def stop(self):
+        self.client.loop_stop()
+        self.client.disconnect()

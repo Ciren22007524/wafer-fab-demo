@@ -1,0 +1,146 @@
+"""儀表板的操作：呼叫 MES、模擬機台、EAP 的 HTTP API。
+
+批次開工的步驟和 services/mes/demo.ps1 相同：MES 建立批次（登記給 EAP）→ AMHS 放上 FOUP →
+EAP 比對 FOUP 和批次 → MES track-in。下一站時先把上一站的 FOUP 取下再放上。
+"""
+import json
+import time
+import urllib.error
+import urllib.request
+
+FAULTS = {
+    "drift": "壓力慢慢偏移（FDC 會抓到）",
+    "measurement": "壓力量測突跳（FDC 會抓到）",
+    "focus-ring": "PM2 focus ring 磨耗：晶圓 Edge-Ring、壓力正常（只有良率監控抓得到）",
+    "jam": "機械手臂卡住（機台警報）",
+    "clear": "清除故障",
+}
+
+
+class FabError(Exception):
+    pass
+
+
+class FabClient:
+    def __init__(self, mes="http://127.0.0.1:8086", equipment="http://127.0.0.1:8084", eap="http://127.0.0.1:8085",
+                 token="", timeout=3, sleep=time.sleep, clock=time.monotonic):
+        self.mes, self.equipment, self.eap = mes, equipment, eap
+        self.token = token
+        self.timeout = timeout
+        self._sleep, self._clock = sleep, clock
+
+    # ---------- HTTP ----------
+
+    def _call(self, method, url, body=None, auth=False):
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(url, data=data, method=method)
+        request.add_header("Content-Type", "application/json")
+        if auth:
+            request.add_header("Authorization", f"Bearer {self.token}")
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                text = response.read()
+        except urllib.error.HTTPError as error:
+            text = error.read()
+            try:
+                detail = json.loads(text)
+            except ValueError:
+                detail = {"error": text.decode(errors="replace")}
+            raise FabError(f"{method} {url} → {error.code} {detail.get('reason') or detail.get('error')}") from None
+        except OSError as error:
+            raise FabError(f"{method} {url} 連不上（{error}）") from None
+        return json.loads(text) if text.strip() else None
+
+    def mes_call(self, method, path, body=None):
+        return self._call(method, f"{self.mes}/{path}", body, auth=True)
+
+    def sim_call(self, method, path, body=None):
+        return self._call(method, f"{self.equipment}/{path}", body)
+
+    def probe(self, url):
+        try:
+            return self._call("GET", url)
+        except FabError:
+            return None
+
+    def health(self):
+        """HTTP 服務的狀態；FDC、良率監控沒有 HTTP，看 MQTT 上的上線狀態。"""
+        equipment = self.probe(f"{self.equipment}/state")
+        eap = self.probe(f"{self.eap}/health")
+        mes = self.probe(f"{self.mes}/health")
+        return {
+            "equipment": equipment is not None,
+            "eap": bool(eap and eap.get("online")),
+            "mes": mes is not None,
+        }
+
+    # ---------- 查詢 ----------
+
+    def equipment_state(self):
+        return self.sim_call("GET", "state")
+
+    def lots(self):
+        return self.mes_call("GET", "lots")
+
+    def lot(self, lot_id):
+        return self.mes_call("GET", f"lots/{lot_id}")
+
+    def history(self, lot_id):
+        return self.mes_call("GET", f"lots/{lot_id}/history")
+
+    def outbox(self, status=None):
+        return self.mes_call("GET", "outbox" + (f"?status={status}" if status else ""))
+
+    # ---------- 操作 ----------
+
+    def fault(self, kind):
+        if kind not in FAULTS:
+            raise FabError(f"不支援的故障：{kind}")
+        return self.sim_call("POST", "faults", {"type": kind})
+
+    def release(self, lot_id, hold_id, comment, released_by="engineer.dashboard"):
+        return self.mes_call("POST", f"lots/{lot_id}/holds/{hold_id}/release", {"releasedBy": released_by, "comment": comment})
+
+    def wait(self, what, condition, seconds=30, interval=0.4):
+        deadline = self._clock() + seconds
+        while not condition():
+            if self._clock() > deadline:
+                raise FabError(f"等不到：{what}")
+            self._sleep(interval)
+
+    def run_lot(self, lot_id, carrier_id=None, progress=print):
+        """建立批次（如果還沒有）→ 放上 FOUP → track-in。批次是 WAITING 才能開工（也就是下一站）。"""
+        try:
+            lot = self.lot(lot_id)
+        except FabError:
+            lot = None
+        if lot is None:
+            if not carrier_id:
+                raise FabError("新批次要給 FOUP 編號")
+            lot = self.mes_call("POST", "lots", {"lotId": lot_id, "carrierId": carrier_id, "waferCount": 25})
+            progress(f"MES 建立 {lot_id}（{carrier_id}，25 片）")
+        if lot["state"] != "WAITING":
+            raise FabError(f"{lot_id} 是 {lot['state']}，不能開工")
+        if lot.get("onHold"):
+            raise FabError(f"{lot_id} 有未解除的 hold")
+        carrier_id = lot["carrierId"]
+        self.wait("MES 把批次登記給 EAP", lambda: not self.outbox("PENDING"))
+
+        state = self.equipment_state()
+        if state["processState"] not in ("IDLE",):
+            raise FabError(f"機台 {state['processState']}，等目前的批次做完再開工")
+        carrier = state["loadPort"]["carrier"]
+        if carrier:
+            if carrier["accessStatus"] == "IN_ACCESS":
+                raise FabError(f"load port 上的 {carrier['id']} 還在加工")
+            self.sim_call("DELETE", "carriers")
+            progress(f"取下 {carrier['id']}")
+            self.wait("load port 空出來", lambda: self.equipment_state()["loadPort"]["transferState"] == "READY_TO_LOAD")
+        self.sim_call("POST", "carriers", {"carrierId": carrier_id, "slots": list(range(1, len(lot["waferIds"]) + 1))})
+        progress(f"放上 {carrier_id}")
+        self.wait("EAP 比對 FOUP 和批次", lambda: ((self.equipment_state()["loadPort"]["carrier"] or {})
+                                                   .get("slotMapStatus") == "VERIFICATION_OK"))
+        progress("EAP 比對 FOUP ID 與 slot map：通過")
+        lot = self.mes_call("POST", f"lots/{lot_id}/track-in")
+        progress(f"track-in {lot['operation']}（{lot['ppid']}）")
+        return lot

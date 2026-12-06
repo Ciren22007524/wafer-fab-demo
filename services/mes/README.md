@@ -29,6 +29,8 @@ API 與一致性規則見 [contracts/mes-api.md](../../contracts/mes-api.md)。�
 
 ## 執行
 
+也可以用 `poetry run python scripts/fab.py --no-dashboard` 一次啟動全部服務（見 [dashboard README](../dashboard/README.md)）。
+
 需要 .NET 10 SDK 與 Python（FDC、開發用 broker）。在專案根目錄開五個終端機：
 
 ```powershell

@@ -15,6 +15,7 @@
 | `services/fdc` | 即時 SPC 管制圖（訂閱 EAP 事件、異常要求 hold）、SECOM 上的 PCA 異常偵測（AUC 0.56，負面結果與原因見 README） | ✅ 已完成，29 個測試；LAM 資料待做 |
 | `services/mes` | 批次、路線、過站、hold／release、履歷；FDC／良率 hold → EAP PAUSE 的閉環（SQLite、outbox） | ✅ 已完成，35 個測試 |
 | `services/analytics` | WM-811K 上形狀 × 批 × 產品的良率分析、共通性分析（模擬機台履歷驗證）、即時晶圓圖監控（chamber 連續同形狀 → hold） | ✅ 已完成，23 個測試 |
+| `services/dashboard`、`scripts/fab.py` | 一鍵啟動整座模擬廠（7 個服務）；儀表板：服務狀態、機台、批次與 hold、FDC 管制圖、晶圓圖與 CNN 分類，可開工、注入故障、解除 hold | ✅ 已完成，16 個測試 |
 
 ## 技術棧
 
@@ -27,7 +28,7 @@
 | 缺陷檢查 | Python 3.12 | PyTorch、scikit-learn、pandas |
 | FDC | Python 3.12 | scikit-learn、paho-mqtt、pytest（測試用 amqtt broker） |
 | 良率分析 | Python 3.12 | pandas、SciPy、PyTorch、paho-mqtt |
-| 檢視畫面 | Python 3.12 | Streamlit |
+| 檢視畫面、儀表板 | Python 3.12 | Streamlit、Altair |
 | 訊息 | MQTT（Mosquitto） | |
 | 部署 | Docker Compose、GitHub Actions | |
 
@@ -66,6 +67,20 @@ flowchart LR
 ```sh
 poetry install
 ```
+
+### 一鍵啟動整座模擬廠
+
+另外需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)；良率監控需要先訓練好 CNN（見下方），沒有模型時會略過。
+
+```powershell
+poetry run python scripts/fab.py --fresh
+```
+
+依序建置並啟動 broker、模擬機台、EAP、FDC、良率監控、MES、儀表板，每個就緒才啟動下一個（約 15 秒）。
+打開 <http://127.0.0.1:8501>，在左邊開工、注入故障（`drift` 給 FDC 抓、`focus-ring` 只有良率監控抓得到）、
+在畫面上解除 hold。Ctrl+C 全部停止。細節見 [dashboard README](services/dashboard/README.md)。
+
+### 各模組
 
 依照 [data/README.md](data/README.md) 下載 WM-811K，放到 `data/LSWMD.pkl`。
 

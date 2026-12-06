@@ -133,6 +133,8 @@ poetry run python services/analytics/commonality.py
 
 ### 執行
 
+也可以用 `poetry run python scripts/fab.py --no-dashboard` 一次啟動全部服務（見 [dashboard README](../dashboard/README.md)）。
+
 六個終端機（專案根目錄）：broker、模擬機台、EAP、FDC、MES 的指令和 [MES README](../mes/README.md#執行) 相同，另外加上：
 
 ```powershell
