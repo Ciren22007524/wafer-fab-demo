@@ -1,10 +1,13 @@
 # wafer-fab-demo
 
+[![CI](https://github.com/Ciren22007524/wafer-fab-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/Ciren22007524/wafer-fab-demo/actions/workflows/ci.yml)
+
 晶圓廠 EAP 與良率分析展示。目標是串起
 **機台 ⇄ SECS/GEM ⇄ EAP → 缺陷檢查／FDC → 良率分析 → MES** 的流程，
 能用公開資料集的部分就用公開資料，其餘用模擬資料並清楚標示。
 
-姊妹專案：[array-line-demo](https://github.com/Ciren22007524/array-line-demo)（TFT Array 產線的 EAP → FDC → MES hold 閉環）。
+這個專案延伸自 [array-line-demo](https://github.com/Ciren22007524/array-line-demo)：array-line-demo 在 TFT Array 產線上做了基礎的 EAP → FDC → MES hold 閉環，
+wafer-fab-demo 把它延伸到晶圓廠，加上 SEMI E87／E90／E40／E94、資料分析（CNN、PCA、良率）、R2R 與派工。
 
 ## 現況
 
@@ -33,12 +36,12 @@
 | R2R、派工 | Python 3.12 | paho-mqtt、標準函式庫 HTTP 伺服器 |
 | 檢視畫面、儀表板 | Python 3.12 | Streamlit、Altair |
 | 訊息 | MQTT（Mosquitto） | |
-| 部署 | Docker Compose、GitHub Actions | |
+| CI | GitHub Actions | .NET 測試（EAP、MES）、Python 測試 |
 
 分工原則：EAP 只負責通訊與翻譯（HSMS 連線、E87／E90／E40／E94 狀態機、S12 晶圓圖轉 JSON），
 缺陷判斷、異常判斷、要不要 hold 都在下游的 Python 服務決定。
 
-## 預計架構
+## 架構
 
 ```mermaid
 flowchart LR

@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dotnet:
+    name: .NET tests (EAP, MES)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: services/eap/global.json
+      - name: EAP
+        run: dotnet test services/eap/Eap.sln
+      - name: MES
+        run: dotnet test services/mes/Mes.slnx
+
+  python:
+    name: Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # 測試不需要 PyTorch 與資料集（PyTorch 只在載入 CNN 模型時才 import）
+      - name: Install
+        run: >
+          pip install "pandas>=3.1.2,<4" "numpy>=2.5.5,<3" "matplotlib>=3.11.2,<4"
+          "scikit-learn>=1.9.1,<2" "scipy>=1.18.1,<2" "paho-mqtt>=2.1,<3" "pillow>=13,<14"
+          "pytest>=9.2,<10" "amqtt>=0.12.2,<0.13"
+      - name: Test
+        run: pytest
