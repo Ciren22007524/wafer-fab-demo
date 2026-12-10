@@ -177,6 +177,8 @@ poetry run python services/fdc/lam_etch.py
 | `data/` | 公開資料集（不放進 git） |
 | `output/` | 程式產生的圖片、訓練資料、模型（不放進 git） |
 | `services/` | 各模組 |
+| `contracts/` | 服務之間的 MQTT／HTTP 契約 |
+| `docs/` | [架構與新增服務指南](docs/architecture.md) |
 
 ## 授權
 
