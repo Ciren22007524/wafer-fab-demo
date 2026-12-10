@@ -471,3 +471,87 @@ class RpcServer(Consumer):
         if properties.reply_to:
             channel.basic_publish("", properties.reply_to, _encode(reply), pika.BasicProperties(
                 content_type="application/json", correlation_id=properties.correlation_id or command_id))
+
+
+# ───────────────────────────── 服務的匯流排 ─────────────────────────────
+
+def parse_event_key(routing_key):
+    """`{source}.{area}.{equipmentId}` → (source, area, equipmentId)；格式不對回 None。"""
+    parts = routing_key.split(".")
+    if len(parts) != 3 or not all(parts):
+        return None
+    return tuple(parts)
+
+
+class ServiceBus:
+    """一個服務在 RabbitMQ 上要用的東西：收機台事件（`{service}.eap-events`）、發布結果到 fab.events、心跳。
+
+    `on_event(area, event)` 在收訊執行緒呼叫；正常結束才 ack，丟出例外會重送（見 `Consumer`）。
+    結果用 `publish(area, equipment_id, body, message_id)` 發到 `fab.events`，routing key `{service}.{area}.{equipmentId}`；
+    不等 broker 確認（斷線時暫存、重連後補送），收訊端以 message_id 去重。
+    """
+
+    def __init__(self, url, service, *, on_event=None, heartbeat_interval=5.0, log=print):
+        self.service, self.on_event, self.log = service, on_event, log
+        self.publisher = Publisher(url, service, log=log)
+        self.heartbeat = Heartbeat(self.publisher, service, heartbeat_interval)
+        self.consumer = (Consumer(url, service, self._deliver, queue=f"{service}.eap-events", log=log)
+                         if on_event else None)
+
+    def _deliver(self, message):
+        key = parse_event_key(message.routing_key)
+        if key is None or key[0] != "eap":
+            raise Drop(f"unexpected routing key {message.routing_key}")
+        self.on_event(key[1], message.body)
+
+    def publish(self, area, equipment_id, body, message_id=None, kind=None):
+        return self.publisher.publish(EVENTS, f"{self.service}.{area}.{equipment_id}", body,
+                                      message_id=message_id, kind=kind, wait=False)
+
+    @property
+    def connected(self):
+        return self.publisher.connected.is_set() and (self.consumer is None or self.consumer.ready.is_set())
+
+    def start(self):
+        self.heartbeat.start()
+        if self.consumer:
+            self.consumer.start()
+        return self
+
+    def stop(self):
+        if self.consumer:
+            self.consumer.stop()
+        self.heartbeat.stop()
+        self.publisher.close()
+
+
+class StatusBoard:
+    """看 fab.status 的心跳：`online(name)` 是最近 `stale` 秒內收過 ONLINE 心跳（name 是 routing key，例如 fdc、eap.ETCH-DEMO-01）。"""
+
+    def __init__(self, url, name, stale=15.0, log=print):
+        self.stale = stale
+        self.states = {}
+        self._lock = threading.Lock()
+        self.consumer = Consumer(url, name, self._on_status, bindings=[(STATUS, "#")], log=log)
+
+    def _on_status(self, message):
+        with self._lock:
+            self.states[message.routing_key] = (message.body.get("state"), time.monotonic(), message.body)
+
+    def online(self, name):
+        with self._lock:
+            state, seen, _ = self.states.get(name, (None, 0, None))
+        return state == "ONLINE" and time.monotonic() - seen < self.stale
+
+    def snapshot(self):
+        now = time.monotonic()
+        with self._lock:
+            return {name: {**body, "state": state if state != "ONLINE" or now - seen < self.stale else "STALE"}
+                    for name, (state, seen, body) in self.states.items()}
+
+    def start(self):
+        self.consumer.start()
+        return self
+
+    def stop(self):
+        self.consumer.stop()

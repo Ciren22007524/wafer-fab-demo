@@ -7,6 +7,7 @@
     <PackageVersion Include="Secs4Net" Version="3.1.0" />
     <PackageVersion Include="Secs4Net.Sml" Version="3.1.0" />
     <PackageVersion Include="MQTTnet" Version="5.2.0.1603" />
+    <PackageVersion Include="RabbitMQ.Client" Version="7.3.0" />
     <PackageVersion Include="MQTTnet.Server" Version="5.2.0.1603" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageVersion Include="xunit" Version="2.9.3" />

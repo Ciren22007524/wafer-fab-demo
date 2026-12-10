@@ -32,6 +32,7 @@ DEMO_PASSWORDS = {
     "dispatch": "dispatch-demo-password",
     "dashboard": "dashboard-demo-password",
     "mcp": "mcp-demo-password",
+    "launcher": "launcher-demo-password",
 }
 
 # 只看的帳號（儀表板、MCP）：伺服器命名的 exclusive queue（amq.gen-…）綁到 fab.events、fab.status
@@ -49,6 +50,7 @@ PERMISSIONS = {
     "dispatch": {"configure": "^$", "write": r"^(fab\.events|fab\.status|fab\.rpc)$", "read": "^$"},
     "dashboard": VIEWER,
     "mcp": VIEWER,
+    "launcher": VIEWER,  # scripts/fab.py 看心跳判斷服務就緒
 }
 
 # topic 權限：對 topic exchange 的 routing key 的正規表示式（write 是發布時檢查，read 是 bind 時檢查）。
@@ -60,7 +62,8 @@ NOTHING = "^$"
 def own(source):
     return {
         "fab.events": {"write": rf"^{source}\.", "read": NOTHING},
-        "fab.status": {"write": rf"^{source}$", "read": NOTHING},
+        # 心跳：服務名稱，或 {服務}.{實例}（例如 eap.ETCH-DEMO-01，每台機台一個 EAP）
+        "fab.status": {"write": rf"^{source}(\.[^.]+)?$", "read": NOTHING},
     }
 
 
@@ -69,11 +72,12 @@ TOPIC_PERMISSIONS = {
     "fdc": {**own("fdc"), "mes.requests": {"write": r"^lot-signal\.fdc$", "read": NOTHING}},
     "yield": {**own("yield"), "mes.requests": {"write": r"^lot-signal\.yield$", "read": NOTHING}},
     "r2r": {**own("r2r"), "mes.requests": {"write": r"^lot-signal\.r2r$", "read": NOTHING}},
-    "mes": {"fab.status": {"write": r"^mes$", "read": NOTHING},
+    "mes": {"fab.status": {"write": r"^mes(\.[^.]+)?$", "read": NOTHING},
             "fab.rpc": {"write": r"^(eap\..*\.commands|r2r\.rpc)$", "read": NOTHING}},
     "dispatch": {**own("dispatch"), "fab.rpc": {"write": r"^(mes\.rpc|r2r\.rpc)$", "read": NOTHING}},
     "dashboard": {"fab.events": {"write": NOTHING, "read": ANY}, "fab.status": {"write": NOTHING, "read": ANY}},
     "mcp": {"fab.events": {"write": NOTHING, "read": ANY}, "fab.status": {"write": NOTHING, "read": ANY}},
+    "launcher": {"fab.status": {"write": NOTHING, "read": ANY}},
 }
 
 # ---------- 拓樸 ----------

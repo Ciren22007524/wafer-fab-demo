@@ -10,6 +10,7 @@
 - 在線狀態發布在 fab/dispatch/status（retained，異常斷線時由 Last Will 代發 OFFLINE）。
 - HTTP（Bearer token，/health 除外）：GET /queue、GET /decisions、GET /config、POST /config。
 - 預設關閉自動派工（--enabled 或 POST /config 打開），手動開工和自動派工不會同時搶同一台機台。
+- 加 --amqp 時（RabbitMQ 搬遷階段 2）事件同時發到 fab.events（routing key dispatch.{area}.{equipmentId}），心跳發到 fab.status。
 """
 import argparse
 import hmac
@@ -24,9 +25,11 @@ from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
-from dispatcher import Dispatcher, utc_now
-from fab_client import FabClient, FabError
-from rules import DEFAULT_RULE, RULES
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
+import fabbus  # noqa: E402
+from dispatcher import Dispatcher, utc_now  # noqa: E402
+from fab_client import FabClient, FabError  # noqa: E402
+from rules import DEFAULT_RULE, RULES  # noqa: E402
 
 STATUS_TOPIC = "fab/dispatch/status"
 CLIENT_ID = "dispatch-service"
@@ -36,7 +39,7 @@ MAX_BODY = 16 * 1024
 
 class DispatchService:
     def __init__(self, host, port, dispatcher, token, http_address=("127.0.0.1", 8088), interval=2.0, log_file=None,
-                 client_id=CLIENT_ID, echo=print):
+                 client_id=CLIENT_ID, echo=print, amqp=None):
         if len(token) < 32:
             raise ValueError("dispatch service token must contain at least 32 characters")
         self.dispatcher, self.token, self.interval, self.echo = dispatcher, token, interval, echo
@@ -47,6 +50,7 @@ class DispatchService:
         if self.log_file:
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
         self.connected = threading.Event()
+        self.bus = fabbus.ServiceBus(amqp, "dispatch", log=echo) if amqp else None  # 只發布，不收事件
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=True)
         self.client.will_set(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)
         self.client.on_connect = self._on_connect
@@ -72,6 +76,8 @@ class DispatchService:
         for event in events:
             payload = json.dumps(event, ensure_ascii=False)
             self.client.publish(f"fab/{AREA}/{event['equipmentId']}/dispatch", payload, qos=1)
+            if self.bus:
+                self.bus.publish(AREA, event["equipmentId"], event, message_id=event["dispatchEventId"], kind=event["kind"])
             if self.log_file:
                 with self.log_file.open("a", encoding="utf-8") as f:
                     f.write(payload + "\n")
@@ -123,6 +129,7 @@ class DispatchService:
                 d = service.dispatcher
                 if self.path == "/health":
                     return self._reply(HTTPStatus.OK, {"service": "dispatch", "mqtt": service.connected.is_set(),
+                                                       "amqp": service.bus.connected if service.bus else None,
                                                        "lastError": service.last_error, **d.config(), **d.counts})
                 if not self._authorized():
                     return
@@ -165,6 +172,8 @@ class DispatchService:
     def start(self):
         self.client.connect_async(self.host, self.port, keepalive=30)
         self.client.loop_start()
+        if self.bus:
+            self.bus.start()
         threading.Thread(target=self.http.serve_forever, name="dispatch-http", daemon=True).start()
         threading.Thread(target=self._loop, name="dispatch-loop", daemon=True).start()
 
@@ -176,6 +185,8 @@ class DispatchService:
         info.wait_for_publish(timeout=5)
         self.client.disconnect()
         self.client.loop_stop()
+        if self.bus:
+            self.bus.stop()
 
 
 def describe(event):
@@ -200,6 +211,7 @@ def main(argv=None):
     parser.add_argument("--pm-seconds", type=float, default=60.0)
     parser.add_argument("--interval", type=float, default=2.0, help="檢查間隔（秒）")
     parser.add_argument("--log", help="派工事件另外附加到這個 JSONL 檔")
+    parser.add_argument("--amqp", help="RabbitMQ 的 AMQP URL：事件同時發到 fab.events")
     args = parser.parse_args(argv)
     token, mes_token = os.environ.get("DISPATCH_SERVICE_TOKEN", ""), os.environ.get("MES_SERVICE_TOKEN", "")
     if len(token) < 32 or len(mes_token) < 32:
@@ -210,7 +222,7 @@ def main(argv=None):
     host, _, port = args.broker.rpartition(":")
     http_host, _, http_port = args.http.rpartition(":")
     service = DispatchService(host or "localhost", int(port), dispatcher, token, (http_host or "127.0.0.1", int(http_port)),
-                              args.interval, args.log)
+                              args.interval, args.log, amqp=args.amqp)
     dispatcher.progress = lambda message: print(f"  {message}")
 
     done = threading.Event()

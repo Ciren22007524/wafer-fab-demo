@@ -155,3 +155,27 @@ def test_dispatch_events_are_recorded_once_and_shown_in_the_feed():
     assert [(d["kind"], d["lotId"], d["priority"]) for d in snapshot["dispatches"]] == [("DISPATCHED", "LOT-1005", 1)]
     assert snapshot["feed"][-1]["detail"] == "1100-MAIN-ETCH（CR：急件、已等 0.5 分）"
     assert snapshot["status"]["dispatch"]["state"] == "ONLINE"
+
+
+def test_rabbitmq_routing_keys_map_to_the_same_handlers():
+    import time
+    state = FabState(stale=0.05)
+    state.apply_amqp("fab.events", f"eap.etch.{EQ}", {"eventId": "a1", "kind": "PROCESS_STARTED", "equipmentId": EQ,
+                                                     "lotId": "LOT-1", "ppid": "ET-DEMO-A"})
+    state.apply_amqp("fab.events", f"eap.etch.{EQ}", {"eventId": "a1", "kind": "PROCESS_STARTED", "equipmentId": EQ})
+    state.apply_amqp("fab.events", f"mcp.etch.{EQ}", {"kind": "PROCESS_STARTED"})  # 不認得的來源不理
+    state.apply_amqp("fab.events", "bad-key", {"kind": "PROCESS_STARTED"})
+    state.apply_amqp("fab.status", f"eap.{EQ}", {"state": "ONLINE"})
+    state.apply_amqp("fab.status", "fdc", {"state": "OFFLINE"})
+    snapshot = state.snapshot()
+    assert [f["kind"] for f in snapshot["feed"]] == ["PROCESS_STARTED"]
+    assert snapshot["status"]["eap"]["state"] == "ONLINE" and snapshot["status"]["fdc"]["state"] == "OFFLINE"
+    time.sleep(0.1)
+    status = state.snapshot()["status"]
+    assert status["eap"]["state"] == "STALE" and status["fdc"]["state"] == "OFFLINE"
+
+
+def test_mqtt_status_never_goes_stale():
+    state = FabState()
+    state.apply("fab/fdc/status", b'{"state":"ONLINE"}')
+    assert state.snapshot()["status"]["fdc"] == {"state": "ONLINE", "at": None}

@@ -1,6 +1,6 @@
 # ADR 0001：服務之間的訊息改用 RabbitMQ
 
-- 狀態：**已採用，實作中**：階段 1 完成（見[第 7 節](#7-分階段實作)）
+- 狀態：**已採用，實作中**：階段 1、2 完成（見[第 7 節](#7-分階段實作)）
 - 日期：2026-12-10
 - 取代：目前的 MQTT（Mosquitto／開發用 amqtt）與服務之間的 HTTP 指令
 
@@ -262,9 +262,22 @@ RPC 回覆經預設 exchange，所以 eap、r2r、mes 另外有 `amq.default` �
 | 階段 | 內容 | 過渡做法 |
 | --- | --- | --- |
 | 1. 基礎 ✅ | `infra/rabbitmq/`（拓樸產生器與 definitions.json）；一鍵啟動腳本用 Docker 啟動 RabbitMQ；CI 啟動 RabbitMQ 跑整合測試；Python 匯流排封裝 `services/common/fabbus.py`（發布確認、手動 ack、dead-letter、心跳、RPC） | MQTT 照舊運作。C# 的封裝移到階段 2 和 EAP 一起做（要用 CI 驗證） |
-| 2. ① 事件 | EAP 改發 `fab.events`；FDC、良率、R2R、MES、儀表板改收 queue；心跳取代 retained 狀態 | EAP 這一階段**同時**發 MQTT 與 RabbitMQ，消費者可以一個一個搬 |
+| 2. ① 事件 ✅ | EAP 改發 `fab.events`；FDC、良率、R2R、MES、儀表板改收 queue；心跳取代 retained 狀態 | EAP 這一階段**同時**發 MQTT 與 RabbitMQ，消費者可以一個一個搬 |
 | 3. ② 批次訊號 | MES 收 `mes.lot-signals`（通用格式＋來源對應表）；FDC、良率、R2R 改送批次訊號；摘要移到各服務 | 移除 MES 的 `fdc`／`yield`／`r2r` topic 處理 |
 | 4. ③ 指令 | MES → EAP、MES → R2R、派工 → MES／R2R 改 RPC | 機器之間的 HTTP 指令移除，給人用的 HTTP 保留 |
 | 5. 收尾 | 移除 MQTT 與 amqtt、paho-mqtt、MQTTnet；更新 README、architecture.md、全部契約 | – |
 
-驗證：這個雲端工作環境沒有 .NET SDK（下載網址被網路設定擋住），C# 的部分以 GitHub Actions 的 CI 結果為準。
+驗證：這個雲端工作環境沒有 .NET SDK（下載網址被網路設定擋住），C# 的部分在本機跑 `dotnet test`
+（`[AmqpFact]` 的測試要先啟動 RabbitMQ，沒有 broker 時自動略過）。
+
+### 階段 2 的實際做法
+
+- 各服務加 `--amqp <URL>`（一鍵啟動有 RabbitMQ 時自動帶，帳號見 `infra/rabbitmq/README.md`）；沒給就和以前一樣只走 MQTT。
+- **EAP**（`AmqpEventSink`）：事件同時發 MQTT 與 `fab.events`（`eap.{area}.{equipmentId}`），心跳發 `fab.status`（`eap.{equipmentId}`）。
+- **FDC、良率、R2R**（`fabbus.ServiceBus`）：機台事件改從 `{服務}.eap-events` 收，MQTT 不再訂閱機台事件；
+  結果**同時**發 MQTT（MES 在階段 3 之前還從 MQTT 收）與 `fab.events`（`{服務}.{area}.{equipmentId}`）；心跳發 `fab.status`。
+- **派工**：只發布，事件同時發 MQTT 與 `fab.events`（`dispatch.etch.{equipmentId}`）。
+- **MES**（`AmqpEventIntake`）：機台事件改從 `mes.eap-events` 收（不再訂閱 MQTT 的機台事件），FDC／良率／R2R 結果仍從 MQTT 收。
+- **儀表板**：設了 `FAB_AMQP_URL` 就用只看用的 exclusive queue 綁 `fab.events #`、`fab.status #`；
+  心跳超過 15 秒沒來顯示離線。和 MQTT 的 persistent session 不同，儀表板沒開時不累積事件。
+- **一鍵啟動**：就緒判斷改看 `fab.status` 心跳（`launcher` 帳號，只能看 `fab.status`）。

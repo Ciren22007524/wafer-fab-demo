@@ -41,6 +41,8 @@ rabbitmqctl import_definitions infra/rabbitmq/definitions.json
 ## 帳號
 
 每個服務一個帳號，密碼是展示值 `{帳號}-demo-password`（和 README 的 demo token 一樣只給本機展示用）。
+服務用 `--amqp amqp://{帳號}:{帳號}-demo-password@127.0.0.1:5672/%2Ffab` 接上（一鍵啟動自動帶）；
+儀表板用環境變數 `FAB_AMQP_URL`（`dashboard` 帳號）；一鍵啟動看心跳用 `launcher` 帳號（只能看 `fab.status`）。
 權限的設計見 ADR 0001 第 4.7 節；`services/common/tests/test_fabbus.py` 逐條驗證。
 
 ## 實測發現（RabbitMQ 4.4）
@@ -51,3 +53,5 @@ rabbitmqctl import_definitions infra/rabbitmq/definitions.json
 - **RPC 回覆要 `amq.default` 的 write 權限**（direct reply-to 經預設 exchange），而預設 exchange 能直接送進任何 queue，
   繞過 topic 權限。所以 `fabbus.RpcServer` 一定要用 broker 驗證過的 `user_id` 檢查呼叫者（`callers`）；
   MES 處理批次訊號時也要檢查 `user_id` 與 `source` 是否相符。
+- **auto-ack 的 consumer 取消時，已經送到本地緩衝的訊息就丟了**（pika 的 `channel.consume` 產生器取消後不會退回）。
+  測試裡一筆一筆 consume 再 cancel 會漏訊息，要用同一個 consume 收完。

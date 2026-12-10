@@ -15,7 +15,6 @@ import os
 import socket
 import threading
 import time
-import uuid
 
 import pika
 import pika.exceptions
@@ -24,7 +23,7 @@ import pytest
 import fabbus
 
 HOST = os.environ.get("FAB_AMQP_HOST", "127.0.0.1")
-PASSWORDS = {user: f"{user}-demo-password" for user in ("eap", "fdc", "yield", "r2r", "mes", "dispatch", "dashboard")}
+PASSWORDS = {user: f"{user}-demo-password" for user in ("eap", "fdc", "yield", "r2r", "mes", "dispatch", "dashboard", "launcher")}
 PASSWORDS["fab-admin"] = "fab-admin-demo-password"
 
 

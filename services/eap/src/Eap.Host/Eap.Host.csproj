@@ -5,6 +5,7 @@
   <ItemGroup>
     <ProjectReference Include="../Eap.Contracts/Eap.Contracts.csproj" />
     <PackageReference Include="MQTTnet" />
+    <PackageReference Include="RabbitMQ.Client" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 </Project>

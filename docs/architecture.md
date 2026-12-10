@@ -3,7 +3,8 @@
 這份文件畫出目前整座模擬廠的架構，並整理「以後要加一個新服務時，要動哪些地方」。
 各介面的欄位細節以 [`contracts/`](../contracts) 為準，這裡只講結構與串接方式。
 
-> **規劃中的變更**：服務之間的訊息將從 MQTT／HTTP 改成 RabbitMQ，見 [ADR 0001](adr/0001-rabbitmq-message-bus.md)。
+> **搬遷中**：服務之間的訊息正從 MQTT／HTTP 改成 RabbitMQ，見 [ADR 0001](adr/0001-rabbitmq-message-bus.md)。
+> 階段 2 完成：有 RabbitMQ 時機台事件走 `fab.events`（各服務自己的 queue），本文的 MQTT 路徑在 `--rabbitmq off` 時仍是完整的做法。
 > 這份文件描述的是**目前**的實作，搬完後會一起更新。
 
 ## 1. 整體架構

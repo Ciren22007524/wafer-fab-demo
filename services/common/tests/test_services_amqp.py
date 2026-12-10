@@ -1,0 +1,174 @@
+# ruff: noqa: F811
+"""整合測試：Python 服務接上 RabbitMQ（階段 2，docs/adr/0001-rabbitmq-message-bus.md）。
+
+EAP 用 fabbus.Publisher 模擬；MQTT 用 amqtt（MES 還從 MQTT 收結果，服務仍然兩邊都發）。
+沒有 RabbitMQ 時整個檔案略過（FAB_AMQP_REQUIRED=1 時改成失敗），和 test_fabbus.py 相同。
+"""
+import json
+import socket
+
+import pytest
+
+import fabbus
+from test_fabbus import admin, closing, until, url  # noqa: F401  admin、closing 是 fixture
+
+EQ = "ETCH-DEMO-01"
+TOKEN = "service-test-token-at-least-32-characters"
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def watch(channel, key):
+    """admin 開一個 exclusive queue 綁 fab.events 的 key，回傳 queue 名稱。"""
+    name = channel.queue_declare("", exclusive=True).method.queue
+    channel.queue_bind(name, fabbus.EVENTS, key)
+    return name
+
+
+def collect(channel, queue_name, n, timeout=10.0):
+    """收 n 筆。用同一個 consume 收完（一筆一筆 get 會在取消時丟掉已經 auto-ack 送到本地的訊息）。"""
+    out = []
+    try:
+        for method, properties, body in channel.consume(queue_name, auto_ack=True, inactivity_timeout=timeout):
+            assert method is not None, f"only {len(out)} of {n}: {out}"
+            out.append((properties, json.loads(body)))
+            if len(out) == n:
+                return out
+    finally:
+        channel.cancel()
+
+
+@pytest.fixture
+def mqtt_port():
+    from dev_broker import BackgroundBroker
+    port = free_port()
+    with BackgroundBroker(port):
+        yield port
+
+
+@pytest.fixture
+def eap(closing):
+    publisher = fabbus.Publisher(url("eap"), "test-eap")
+    closing(publisher)
+    seq = 0
+
+    def send(kind, **fields):
+        nonlocal seq
+        seq += 1
+        body = {"eventId": f"e{seq}", "epoch": "ep", "seq": seq, "equipmentId": EQ, "kind": kind, **fields}
+        publisher.publish(fabbus.EVENTS, f"eap.etch.{EQ}", body, message_id=body["eventId"], kind=kind)
+    return send
+
+
+def test_service_bus_consumes_publishes_and_heartbeats(admin, closing, eap):
+    out = watch(admin, "fdc.#")
+    received = []
+    board = fabbus.StatusBoard(url("launcher"), "test-launcher", stale=2.0).start()
+    closing(board)
+    bus = fabbus.ServiceBus(url("fdc"), "fdc", on_event=lambda area, event: received.append((area, event["eventId"])),
+                            heartbeat_interval=0.3).start()
+    until(lambda: bus.connected)
+    until(lambda: board.online("fdc"))
+
+    eap("PROCESS_STARTED", lotId="LOT-1")
+    until(lambda: received == [("etch", "e1")])
+    bus.publish("etch", EQ, {"fdcEventId": "f1", "kind": "FDC_ALARM"}, message_id="f1", kind="FDC_ALARM").result(10)
+    [(properties, body)] = collect(admin, out, 1)
+    assert body == {"fdcEventId": "f1", "kind": "FDC_ALARM"}
+    assert (properties.message_id, properties.type, properties.user_id) == ("f1", "FDC_ALARM", "fdc")
+
+    bus.stop()
+    until(lambda: not board.online("fdc"))
+    assert board.snapshot()["fdc"]["state"] == "OFFLINE"
+
+
+def test_service_bus_drops_events_not_from_eap(admin, closing):
+    received = []
+    bus = fabbus.ServiceBus(url("fdc"), "fdc", on_event=lambda *a: received.append(a), log=lambda _: None).start()
+    closing(bus)
+    until(lambda: bus.connected)
+    admin.basic_publish("", "fdc.eap-events", b'{"kind":"X"}')  # admin 直接放進 queue，routing key 不是 eap.*
+    until(lambda: admin.queue_declare("fdc.eap-events", passive=True).method.message_count == 0)
+    assert received == [] and admin.queue_declare("fdc.eap-events.dead", passive=True).method.message_count == 0
+
+
+def test_fdc_service_over_rabbitmq(mqtt_port, admin, closing, eap, tmp_path):
+    from engine import FdcEngine
+    from fdc_service import FdcService
+    out = watch(admin, "fdc.#")
+    service = FdcService("127.0.0.1", mqtt_port, FdcEngine(baseline=5), tmp_path / "fdc.jsonl",
+                         client_id=f"fdc-{mqtt_port}", echo=lambda _: None, amqp=url("fdc"))
+    service.start()
+    closing(service)
+    until(lambda: service.bus.connected)
+
+    eap("PROCESS_STARTED", lotId="LOT-1", ppid="ET-DEMO-A")
+    for i, v in enumerate([30.3, 30.4, 30.5, 30.35, 30.45, 30.41]):
+        eap("MEASUREMENT", lotId="LOT-1", waferId=f"LOT-1-{i:02}", location="PM1", value=v, unit="mTorr")
+    eap("MEASUREMENT", lotId="LOT-1", waferId="LOT-1-09", location="PM1", value=45.0, unit="mTorr")
+
+    [(properties, alarm)] = collect(admin, out, 1)
+    assert (alarm["kind"], alarm["waferId"], alarm["action"]) == ("FDC_ALARM", "LOT-1-09", "HOLD_LOT")
+    assert (properties.message_id, properties.user_id) == (alarm["fdcEventId"], "fdc")
+
+
+def test_r2r_service_over_rabbitmq(mqtt_port, admin, closing, eap, tmp_path):
+    from controller import R2rEngine
+    from r2r_service import R2rService
+    out = watch(admin, "r2r.etch.#")
+    service = R2rService("127.0.0.1", mqtt_port, R2rEngine(state_file=tmp_path / "state.json"), TOKEN,
+                         ("127.0.0.1", free_port()), client_id=f"r2r-{mqtt_port}", echo=lambda _: None, amqp=url("r2r"))
+    service.start()
+    closing(service)
+    until(lambda: service.bus.connected)
+
+    for n, value in enumerate([497.0, 462.0], start=1):
+        eap("METROLOGY", location="PM1", ppid="ET-DEMO-A", lotId="LOT-1", waferId=f"LOT-1-{n:02d}", slot=n,
+            value=value, unit="nm", etchTimeS=50.0)
+    events = [body for _, body in collect(admin, out, 3)]
+    assert [e["kind"] for e in events] == ["R2R_UPDATE", "R2R_UPDATE", "R2R_ALARM"]
+    assert service.areas[EQ] == "etch"
+
+
+def test_dispatch_service_publishes_to_rabbitmq(mqtt_port, admin, closing, tmp_path):
+    from dispatch_service import DispatchService
+
+    class Idle:
+        counts = {}
+
+        def tick(self):
+            return []
+
+        def config(self):
+            return {}
+
+    out = watch(admin, "dispatch.#")
+    service = DispatchService("127.0.0.1", mqtt_port, Idle(), TOKEN, ("127.0.0.1", free_port()), interval=3600,
+                              client_id=f"dispatch-{mqtt_port}", echo=lambda _: None, amqp=url("dispatch"))
+    service.start()
+    closing(service)
+    until(lambda: service.bus.connected)
+    service.publish([{"dispatchEventId": "d1", "kind": "PM_STARTED", "at": "now", "equipmentId": EQ, "reason": "test"}])
+    [(properties, body)] = collect(admin, out, 1)
+    assert (body["kind"], properties.message_id, properties.user_id) == ("PM_STARTED", "d1", "dispatch")
+
+
+def test_dashboard_reads_events_and_heartbeats_from_rabbitmq(closing, eap):
+    from fab_state import AmqpSubscriber, FabState
+    state = FabState(stale=1.0)
+    subscriber = AmqpSubscriber(state, url("dashboard"), "test-dashboard")
+    closing(subscriber)
+    until(lambda: subscriber.connected)
+    yield_bus = fabbus.ServiceBus(url("yield"), "yield", heartbeat_interval=0.3).start()
+    closing(yield_bus)
+
+    eap("PROCESS_STARTED", lotId="LOT-7", ppid="ET-DEMO-A")
+    eap("PROCESS_STARTED", lotId="LOT-7", ppid="ET-DEMO-A")  # 不同 eventId，兩筆都算
+    until(lambda: state.snapshot()["status"].get("yield", {}).get("state") == "ONLINE")
+    until(lambda: any(f.get("kind") == "PROCESS_STARTED" for f in state.snapshot()["feed"]))
+    yield_bus.heartbeat._stopping.set()  # 不發 OFFLINE、只是停止心跳：看 stale
+    until(lambda: state.snapshot()["status"]["yield"]["state"] == "STALE", timeout=5)

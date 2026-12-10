@@ -27,6 +27,8 @@ public sealed record EapOptions
     public TimeSpan T3 { get; init; } = TimeSpan.FromSeconds(5);
     /// <summary>MQTT broker，格式 host:port；未設定時事件只寫進日誌。</summary>
     public string? Mqtt { get; init; }
+    /// <summary>RabbitMQ 的 AMQP URL（例如 amqp://eap:…@127.0.0.1:5672/%2Ffab）；有設定就同時發布到 RabbitMQ。</summary>
+    public string? Amqp { get; init; }
     /// <summary>指令 HTTP 監聽位址；預設只綁本機（8083 為 SSO 測試頁，故使用 8085）。</summary>
     public string CommandUrl { get; init; } = "http://127.0.0.1:8085";
     /// <summary>晶圓圖 JSON 輸出資料夾（給 defect-inspection）；null 表示不寫檔。</summary>

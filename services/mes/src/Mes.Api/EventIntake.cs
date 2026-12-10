@@ -10,8 +10,11 @@ namespace Mes.Api;
 /// 固定的 client id、clean session = false、QoS 1：MES 停機期間 broker 替它保留事件，重連後補收。
 /// 處理成功才回 PUBACK；處理失敗（例如資料庫錯誤）不回，主動斷線，重連後 broker 會重送。
 /// 重送不會重複套用：LotService 以 eventId／fdcEventId／yieldEventId／r2rEventId 去重。
+/// RabbitMQ 搬遷期間（ADR 0001 階段 2）EAP 事件改由 <see cref="AmqpEventIntake"/> 收時，<paramref name="subscribeEapEvents"/> 設 false，
+/// MQTT 只收 FDC、良率、R2R 的事件。
 /// </summary>
-public sealed class EventIntake(LotService lots, string host, int port, Action<string, Dictionary<string, object?>> log, string clientId = "mes")
+public sealed class EventIntake(LotService lots, string host, int port, Action<string, Dictionary<string, object?>> log, string clientId = "mes",
+    bool subscribeEapEvents = true)
 {
     public const string EventsTopic = "fab/+/+/events";
     public const string FdcTopic = "fab/+/+/fdc";
@@ -38,11 +41,16 @@ public sealed class EventIntake(LotService lots, string host, int port, Action<s
                         .WithTimeout(TimeSpan.FromSeconds(10)).Build();
                     var result = await client.ConnectAsync(options, cancellation);
                     // 沿用 broker 上的 session 時訂閱還在；重新訂閱也無害。
-                    await client.SubscribeAsync(new MqttClientSubscribeOptionsBuilder()
-                        .WithTopicFilter(EventsTopic, MqttQualityOfServiceLevel.AtLeastOnce)
+                    var subscription = new MqttClientSubscribeOptionsBuilder()
                         .WithTopicFilter(FdcTopic, MqttQualityOfServiceLevel.AtLeastOnce)
                         .WithTopicFilter(YieldTopic, MqttQualityOfServiceLevel.AtLeastOnce)
-                        .WithTopicFilter(R2rTopic, MqttQualityOfServiceLevel.AtLeastOnce).Build(), cancellation);
+                        .WithTopicFilter(R2rTopic, MqttQualityOfServiceLevel.AtLeastOnce);
+                    if (subscribeEapEvents)
+                        subscription = subscription.WithTopicFilter(EventsTopic, MqttQualityOfServiceLevel.AtLeastOnce);
+                    else if (result.IsSessionPresent)
+                        // 之前的 session（EAP 事件還走 MQTT 時）留著的訂閱要取消，不然兩邊都會收到
+                        await client.UnsubscribeAsync(new MqttClientUnsubscribeOptionsBuilder().WithTopicFilter(EventsTopic).Build(), cancellation);
+                    await client.SubscribeAsync(subscription.Build(), cancellation);
                     log("mes.mqtt_connected", new() { ["broker"] = $"{host}:{port}", ["sessionPresent"] = result.IsSessionPresent });
                     delay = TimeSpan.FromSeconds(1);
                 }

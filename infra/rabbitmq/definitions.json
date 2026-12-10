@@ -55,6 +55,12 @@
       "password_hash": "UlfgmaMTb6n1TOEJlDwak/pLHN/f7hWje61pfNMnRT6xut81",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": []
+    },
+    {
+      "name": "launcher",
+      "password_hash": "4uQuGvCZ/QNlY+nbwcq1PZzcac+TNCT+QhAq99RQfYkq9x0J",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
     }
   ],
   "vhosts": [
@@ -125,6 +131,13 @@
       "configure": "^amq\\.gen-.*",
       "write": "^amq\\.gen-.*",
       "read": "^(amq\\.gen-.*|fab\\.events|fab\\.status)$"
+    },
+    {
+      "user": "launcher",
+      "vhost": "/fab",
+      "configure": "^amq\\.gen-.*",
+      "write": "^amq\\.gen-.*",
+      "read": "^(amq\\.gen-.*|fab\\.events|fab\\.status)$"
     }
   ],
   "topic_permissions": [
@@ -139,7 +152,7 @@
       "user": "eap",
       "vhost": "/fab",
       "exchange": "fab.status",
-      "write": "^eap$",
+      "write": "^eap(\\.[^.]+)?$",
       "read": "^$"
     },
     {
@@ -153,7 +166,7 @@
       "user": "fdc",
       "vhost": "/fab",
       "exchange": "fab.status",
-      "write": "^fdc$",
+      "write": "^fdc(\\.[^.]+)?$",
       "read": "^$"
     },
     {
@@ -174,7 +187,7 @@
       "user": "yield",
       "vhost": "/fab",
       "exchange": "fab.status",
-      "write": "^yield$",
+      "write": "^yield(\\.[^.]+)?$",
       "read": "^$"
     },
     {
@@ -195,7 +208,7 @@
       "user": "r2r",
       "vhost": "/fab",
       "exchange": "fab.status",
-      "write": "^r2r$",
+      "write": "^r2r(\\.[^.]+)?$",
       "read": "^$"
     },
     {
@@ -209,7 +222,7 @@
       "user": "mes",
       "vhost": "/fab",
       "exchange": "fab.status",
-      "write": "^mes$",
+      "write": "^mes(\\.[^.]+)?$",
       "read": "^$"
     },
     {
@@ -230,7 +243,7 @@
       "user": "dispatch",
       "vhost": "/fab",
       "exchange": "fab.status",
-      "write": "^dispatch$",
+      "write": "^dispatch(\\.[^.]+)?$",
       "read": "^$"
     },
     {
@@ -263,6 +276,13 @@
     },
     {
       "user": "mcp",
+      "vhost": "/fab",
+      "exchange": "fab.status",
+      "write": "^$",
+      "read": ".*"
+    },
+    {
+      "user": "launcher",
       "vhost": "/fab",
       "exchange": "fab.status",
       "write": "^$",

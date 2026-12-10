@@ -9,6 +9,8 @@
 - 在線狀態發布在 fab/r2r/status（retained，異常斷線時由 Last Will 代發 OFFLINE）。
 - HTTP（Bearer token，/health 除外）：POST /recommendations、GET /threads、POST /threads/reset。
 - 控制器狀態存在 --state 檔，重新啟動後接著用。
+- 加 --amqp 時（RabbitMQ 搬遷階段 2，docs/adr/0001-rabbitmq-message-bus.md）改從 RabbitMQ 的 r2r.eap-events 收機台事件，
+  R2R 事件同時發到 MQTT（MES 還在用）與 fab.events（routing key r2r.{area}.{equipmentId}），心跳發到 fab.status。
 """
 import argparse
 import hmac
@@ -23,7 +25,9 @@ from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
-from controller import R2rEngine, utc_now
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
+import fabbus  # noqa: E402
+from controller import R2rEngine, utc_now  # noqa: E402
 
 EVENTS_TOPIC = "fab/+/+/events"
 STATUS_TOPIC = "fab/r2r/status"
@@ -34,7 +38,7 @@ MAX_BODY = 64 * 1024
 
 class R2rService:
     def __init__(self, host, port, engine, token, http_address=("127.0.0.1", 8087), log_file=None,
-                 client_id=CLIENT_ID, echo=print):
+                 client_id=CLIENT_ID, echo=print, amqp=None):
         if len(token) < 32:
             raise ValueError("R2R service token must contain at least 32 characters")
         self.engine = engine
@@ -46,7 +50,9 @@ class R2rService:
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
         self.areas = {}
         self.connected = threading.Event()
-        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=False)
+        # 有 RabbitMQ 時機台事件從 r2r.eap-events 收；MQTT 只用來發結果給 MES，不需要保留 session
+        self.bus = fabbus.ServiceBus(amqp, "r2r", on_event=self.process, log=echo) if amqp else None
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=self.bus is not None)
         self.client.will_set(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = lambda *_: self.connected.clear()
@@ -67,9 +73,12 @@ class R2rService:
             self.echo(f"無法連上 broker：{reason_code}")
             return
         client.publish(STATUS_TOPIC, self._status("ONLINE"), qos=1, retain=True)
-        client.subscribe(EVENTS_TOPIC, qos=1)
         self.connected.set()
-        self.echo(f"已連上 broker，訂閱 {EVENTS_TOPIC}")
+        if self.bus is None:
+            client.subscribe(EVENTS_TOPIC, qos=1)
+            self.echo(f"已連上 broker，訂閱 {EVENTS_TOPIC}")
+        else:
+            self.echo("已連上 MQTT broker（只發布結果；機台事件從 RabbitMQ 收）")
 
     def _on_message(self, client, userdata, message):
         parts = message.topic.split("/")
@@ -80,8 +89,12 @@ class R2rService:
         except (ValueError, UnicodeDecodeError):
             self.echo(f"略過無法解析的訊息：{message.topic}")
             return
+        self.process(parts[1], event)
+
+    def process(self, area, event):
+        """處理一筆機台事件（MQTT 或 RabbitMQ）。"""
         if isinstance(event, dict) and event.get("equipmentId"):
-            self.areas[event["equipmentId"]] = parts[1]
+            self.areas[event["equipmentId"]] = area
         with self.lock:
             out = self.engine.handle(event)
         self.publish(out)
@@ -91,6 +104,8 @@ class R2rService:
             area = self.areas.get(out.get("equipmentId"), DEFAULT_AREA)
             payload = json.dumps(out, ensure_ascii=False)
             self.client.publish(f"fab/{area}/{out['equipmentId']}/r2r", payload, qos=1)
+            if self.bus:
+                self.bus.publish(area, out["equipmentId"], out, message_id=out["r2rEventId"], kind=out["kind"])
             if self.log_file:
                 with self.log_file.open("a", encoding="utf-8") as f:
                     f.write(payload + "\n")
@@ -150,6 +165,7 @@ class R2rService:
             def do_GET(self):
                 if self.path == "/health":
                     return self._reply(HTTPStatus.OK, {"service": "r2r", "mqtt": service.connected.is_set(),
+                                                       "amqp": service.bus.connected if service.bus else None,
                                                        **service.engine.counts})
                 if not self._authorized():
                     return
@@ -192,11 +208,15 @@ class R2rService:
     def start(self):
         self.client.connect_async(self.host, self.port, keepalive=30)
         self.client.loop_start()
+        if self.bus:
+            self.bus.start()
         threading.Thread(target=self.http.serve_forever, name="r2r-http", daemon=True).start()
 
     def stop(self):
         self.http.shutdown()
         self.http.server_close()
+        if self.bus:
+            self.bus.stop()
         info = self.client.publish(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)
         info.wait_for_publish(timeout=5)
         self.client.disconnect()
@@ -221,6 +241,7 @@ def main(argv=None):
     parser.add_argument("--http", default="127.0.0.1:8087", help="HTTP 綁定位址，host:port")
     parser.add_argument("--state", default="output/r2r-state.json", help="控制器狀態檔")
     parser.add_argument("--log", help="R2R 事件另外附加到這個 JSONL 檔")
+    parser.add_argument("--amqp", help="RabbitMQ 的 AMQP URL：機台事件改從 r2r.eap-events 收")
     args = parser.parse_args(argv)
     token = os.environ.get("R2R_SERVICE_TOKEN", "")
     if len(token) < 32:
@@ -229,7 +250,7 @@ def main(argv=None):
     host, _, port = args.broker.rpartition(":")
     http_host, _, http_port = args.http.rpartition(":")
     service = R2rService(host or "localhost", int(port), R2rEngine(state_file=args.state), token,
-                         (http_host or "127.0.0.1", int(http_port)), args.log)
+                         (http_host or "127.0.0.1", int(http_port)), args.log, amqp=args.amqp)
 
     done = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: done.set())

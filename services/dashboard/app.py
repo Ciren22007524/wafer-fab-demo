@@ -17,10 +17,11 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).parent))
 from fab_ops import FAULTS, FabClient, FabError  # noqa: E402
-from fab_state import FabState, FabSubscriber, JsonlTail  # noqa: E402
+from fab_state import AmqpSubscriber, FabState, FabSubscriber, JsonlTail  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BROKER = os.environ.get("FAB_BROKER", "127.0.0.1:1883")
+AMQP_URL = os.environ.get("FAB_AMQP_URL")  # 設了就改從 RabbitMQ 收（心跳超過 15 秒沒來當作離線）
 YIELD_LOG = os.environ.get("FAB_YIELD_LOG", str(ROOT / "output" / "fab" / "yield-events.jsonl"))
 REFRESH = float(os.environ.get("FAB_REFRESH_SECONDS", "2"))
 
@@ -37,6 +38,9 @@ st.set_page_config(page_title="模擬晶圓廠", page_icon="🏭", layout="wide"
 
 @st.cache_resource
 def live():
+    if AMQP_URL:
+        state = FabState(stale=15.0)
+        return state, AmqpSubscriber(state, AMQP_URL), JsonlTail(YIELD_LOG)
     host, port = BROKER.split(":")
     state = FabState()
     return state, FabSubscriber(state, host, int(port)), JsonlTail(YIELD_LOG)
@@ -205,7 +209,7 @@ with st.sidebar:
 def service_row(snapshot, health):
     status = snapshot["status"]
     services = [
-        ("MQTT broker", subscriber.connected),
+        ("RabbitMQ" if AMQP_URL else "MQTT broker", subscriber.connected),
         ("模擬機台", health["equipment"]),
         ("EAP", health["eap"]),
         ("FDC", status.get("fdc", {}).get("state") == "ONLINE"),
