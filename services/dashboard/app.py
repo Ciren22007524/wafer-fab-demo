@@ -47,7 +47,7 @@ def live():
 
 
 def client():
-    return FabClient(token=os.environ.get("MES_SERVICE_TOKEN", ""), r2r_token=os.environ.get("R2R_SERVICE_TOKEN", ""),
+    return FabClient(eap=os.environ.get("FAB_EAP_URL", "http://127.0.0.1:8085"), token=os.environ.get("MES_SERVICE_TOKEN", ""), r2r_token=os.environ.get("R2R_SERVICE_TOKEN", ""),
                      dispatch_token=os.environ.get("DISPATCH_SERVICE_TOKEN", ""))
 
 
