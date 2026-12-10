@@ -338,7 +338,8 @@ def services(args, status):
         Service("dispatch", [py, "services/dispatch/dispatch_service.py", "--broker", broker, "--http", "127.0.0.1:8088",
                              "--pm-every", str(args.pm_every), "--pm-seconds", str(args.pm_seconds),
                              "--log", str(OUT / "dispatch-events.jsonl")] + (["--enabled"] if args.dispatch else [])
-                + amqp("dispatch") + (["--secondary-equipment-api", secondary_control] if args.dual_tools else []),
+                + amqp("dispatch") + (["--secondary-equipment-api", secondary_control] if args.dual_tools else [])
+                + (["--aps-shadow"] if args.aps_shadow else []),
                 lambda: http_json("http://127.0.0.1:8088/health") is not None
                 and status.online("fab/dispatch/status", "dispatch"),
                 ports=[8088], url="http://127.0.0.1:8088/health"),
@@ -368,6 +369,7 @@ def main(argv=None):
     parser.add_argument("--baseline", type=int, default=8, help="FDC Phase I 的筆數")
     parser.add_argument("--skip-build", action="store_true", help="不先建置 .NET 專案")
     parser.add_argument("--dual-tools", action="store_true", help="啟動兩台蝕刻機共用派工佇列（需要 RabbitMQ）")
+    parser.add_argument("--aps-shadow", action="store_true", help="顯示 APS 建議，實際選批由 CR 執行")
     parser.add_argument("--dispatch", action="store_true", help="啟動時就打開自動派工（預設關閉，可在儀表板打開）")
     parser.add_argument("--pm-every", type=int, default=6, help="自動派工時每幾批做一次 PM，0 = 不排")
     parser.add_argument("--pm-seconds", type=float, default=30, help="PM 停機秒數")

@@ -26,6 +26,7 @@ class FabClient:
         self.mes, self.equipment, self.r2r = mes, equipment, r2r
         self.rpc = rpc
         self.equipment_id = equipment_id
+        self._routes = None
         self.mes_token, self.r2r_token = mes_token, r2r_token
         self.timeout = timeout
         self._sleep, self._clock = sleep, clock
@@ -71,9 +72,13 @@ class FabClient:
     def lots(self):
         return self._rpc(MES_RPC, "lot.list") if self.rpc else self.mes_call("GET", "lots")
 
+    def route_definitions(self):
+        if self._routes is None:
+            self._routes = self._rpc(MES_RPC, "route.list") if self.rpc else self.mes_call("GET", "routes")
+        return self._routes
+
     def routes(self):
-        routes = self._rpc(MES_RPC, "route.list") if self.rpc else self.mes_call("GET", "routes")
-        return {r["routeId"]: len(r["steps"]) for r in routes}
+        return {r["routeId"]: len(r["steps"]) for r in self.route_definitions()}
 
     def pending_outbox(self):
         if self.rpc:

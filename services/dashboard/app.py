@@ -313,6 +313,16 @@ def dispatch_panel(dispatches):
         st.caption("最近的派工：" + "；".join(
             f"{short_time(d['at'])} {d.get('equipmentId', '')} {d['lotId']} {d['operation']}（{d['reason']}）" if d["kind"] == "DISPATCHED"
             else f"{short_time(d['at'])} {d.get('equipmentId', '')} {d['kind']} {d.get('lotId') or ''} {d['reason']}" for d in recent))
+    if data.get("apsShadow"):
+        samples = [d for d in reversed(dispatches) if "apsShadow" in d][:10]
+        if samples:
+            st.markdown("**APS 影子決策**")
+            st.dataframe(pd.DataFrame([{
+                "機台": d["equipmentId"], "CR 選批": d["lotId"],
+                "APS 建議": d["apsShadow"].get("suggestedLotId", "—"),
+                "不同批": d["apsShadow"].get("different"), "求解毫秒": d["apsShadow"].get("solveMs"),
+                "結果": d["apsShadow"]["status"],
+            } for d in samples]), hide_index=True, width="stretch")
     st.caption("CR =（交期 − 現在）÷ 剩餘加工時間，小於 1 表示趕不上交期。剩餘加工時間用實際觀察到的每站時間估。")
 
 

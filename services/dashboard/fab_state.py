@@ -271,6 +271,9 @@ class FabState:
         kind = event.get("kind")
         record = {"at": event.get("at"), "kind": kind, "lotId": event.get("lotId"), "operation": event.get("operation"),
                   "priority": event.get("priority"), "rule": event.get("rule"), "reason": event.get("reason")}
+        record["equipmentId"] = event.get("equipmentId")
+        if isinstance(event.get("apsShadow"), dict):
+            record["apsShadow"] = event["apsShadow"]
         self.dispatches.append(record)
         detail = (f"{event.get('operation')}（{event.get('rule')}：{event.get('reason')}）" if kind in ("DISPATCHED", "DISPATCH_FAILED")
                   else event.get("reason") or "")

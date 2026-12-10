@@ -208,6 +208,7 @@ def main(argv=None):
     parser.add_argument("--equipment-id", default="ETCH-DEMO-01")
     parser.add_argument("--secondary-equipment-api", help="ETCH-DEMO-02 的模擬機台控制網址（需要 RabbitMQ）")
     parser.add_argument("--rule", default=DEFAULT_RULE, choices=RULES)
+    parser.add_argument("--aps-shadow", action="store_true", help="記錄 CP-SAT 的建議，維持 CR 派工")
     parser.add_argument("--enabled", action="store_true", help="啟動時就打開自動派工")
     parser.add_argument("--pm-every", type=int, default=0, help="每幾批做一次 PM，0 = 不排")
     parser.add_argument("--pm-seconds", type=float, default=60.0)
@@ -224,11 +225,21 @@ def main(argv=None):
         return 2
     # 有 RabbitMQ 時呼叫 MES 與 R2R 走 RPC（dispatch 帳號，broker 驗證身分），不需要它們的 token
     rpc = fabbus.RpcClient(args.amqp, "dispatch-rpc", log=print) if args.amqp else None
+    shadow = None
+    if args.aps_shadow:
+        try:
+            from shadow import ApsShadow
+        except ModuleNotFoundError as error:
+            if error.name != "ortools":
+                raise
+            parser.error("--aps-shadow 需要 services/dispatch/requirements-aps.txt")
+        shadow = ApsShadow()
+
     def tool(equipment_id, url):
         client = FabClient(args.mes, url, args.r2r, mes_token, os.environ.get("R2R_SERVICE_TOKEN", ""),
                            rpc=rpc, equipment_id=equipment_id if args.secondary_equipment_api else None)
         return Dispatcher(client, equipment_id, args.rule, args.enabled, args.pm_every, args.pm_seconds,
-                          progress=lambda message: print(f"  {equipment_id}: {message}"))
+                          progress=lambda message: print(f"  {equipment_id}: {message}"), shadow=shadow)
 
     primary = tool(args.equipment_id, args.equipment_api)
     dispatcher = (ToolGroupDispatcher([primary, tool("ETCH-DEMO-02", args.secondary_equipment_api)])

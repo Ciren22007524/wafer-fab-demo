@@ -32,9 +32,10 @@ def parse_time(value):
 
 class Dispatcher:
     def __init__(self, fab, equipment_id="ETCH-DEMO-01", rule=DEFAULT_RULE, enabled=False, pm_every=0, pm_seconds=60.0,
-                 clock=time.time, progress=lambda _: None):
+                 clock=time.time, progress=lambda _: None, shadow=None):
         self.fab, self.equipment_id = fab, equipment_id
         self.clock, self.progress = clock, progress
+        self.shadow = shadow
         self.enabled, self.pm_every, self.pm_seconds = enabled, pm_every, pm_seconds
         self.rule = self._valid_rule(rule)
         self.step_seconds = {}
@@ -74,7 +75,7 @@ class Dispatcher:
         return {"enabled": self.enabled, "rule": self.rule, "pmEvery": self.pm_every, "pmSeconds": self.pm_seconds,
                 "sincePm": self.since_pm, "inPm": self.pm_until is not None,
                 "pmRemainingSeconds": max(0.0, self.pm_until - self.clock()) if self.pm_until else 0.0,
-                "stepSeconds": dict(self.step_seconds)}
+                "stepSeconds": dict(self.step_seconds), "apsShadow": self.shadow is not None and self.rule == "CR"}
 
     def describe_config(self):
         pm = f"每 {self.pm_every} 批 PM {self.pm_seconds:.0f} 秒" if self.pm_every else "不排 PM"
@@ -172,19 +173,26 @@ class Dispatcher:
         if not ready:
             return events
         chosen = ready[0]
-        lot = next(l for l in lots if l["lotId"] == chosen["lotId"])
+        by_id = {lot["lotId"]: lot for lot in lots}
+        lot = by_id[chosen["lotId"]]
+        shadow = None
+        if self.shadow is not None and self.rule == "CR":
+            try:
+                shadow = self.shadow.suggest(ready, by_id, self, now)
+            except Exception as error:
+                shadow = {"status": "error", "detail": str(error)}
         try:
             self.fab.run_lot(lot, self.progress)
         except FabError as error:
             self.retry_after[lot["lotId"]] = now + RETRY_SECONDS
             self.counts["failed"] += 1
-            return events + [self._event("DISPATCH_FAILED", lot=lot, reason=str(error), queue=queue[:QUEUE_IN_EVENT])]
+            return events + [self._event("DISPATCH_FAILED", lot=lot, reason=str(error), queue=queue[:QUEUE_IN_EVENT], shadow=shadow)]
         self.equipment_state = "RUNNING"
         self.started[lot["lotId"]] = (lot["operation"], now)
         self.retry_after.pop(lot["lotId"], None)
         self.since_pm += 1
         self.counts["dispatched"] += 1
-        return events + [self._event("DISPATCHED", lot=lot, reason=chosen["reason"], queue=queue[:QUEUE_IN_EVENT])]
+        return events + [self._event("DISPATCHED", lot=lot, reason=chosen["reason"], queue=queue[:QUEUE_IN_EVENT], shadow=shadow)]
 
     def _start_pm(self, now):
         for chamber in PM_CHAMBERS:
@@ -193,13 +201,15 @@ class Dispatcher:
         self.counts["pms"] += 1
         return self._event("PM_STARTED", reason=f"已做 {self.since_pm} 批，PM {self.pm_seconds:.0f} 秒（{'、'.join(PM_CHAMBERS)} 清潔、R2R 重設）")
 
-    def _event(self, kind, lot=None, reason=None, queue=None):
+    def _event(self, kind, lot=None, reason=None, queue=None, shadow=None):
         event = {"dispatchEventId": str(uuid.uuid4()), "kind": kind, "at": utc_now(), "equipmentId": self.equipment_id,
                  "rule": self.rule, "reason": reason}
         if lot is not None:
             event.update(lotId=lot["lotId"], operation=lot["operation"], priority=lot.get("priority"), dueAt=lot.get("dueAt"))
         if queue is not None:
             event["queue"] = queue
+        if shadow is not None:
+            event["apsShadow"] = shadow
         self.recent.appendleft(event)
         return event
 
