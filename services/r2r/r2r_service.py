@@ -10,7 +10,9 @@
 - HTTP（Bearer token，/health 除外）：POST /recommendations、GET /threads、POST /threads/reset。
 - 控制器狀態存在 --state 檔，重新啟動後接著用。
 - 加 --amqp 時（RabbitMQ 搬遷階段 2，docs/adr/0001-rabbitmq-message-bus.md）改從 RabbitMQ 的 r2r.eap-events 收機台事件，
-  R2R 事件同時發到 MQTT（MES 還在用）與 fab.events（routing key r2r.{area}.{equipmentId}），心跳發到 fab.status。
+  R2R 事件同時發到 MQTT 與 fab.events（routing key r2r.{area}.{equipmentId}），心跳發到 fab.status。
+  也處理 RPC（階段 4）：queue r2r.rpc 的 recommendation.get（MES）與 thread.reset（派工），只接受 mes、dispatch 帳號；
+  HTTP 保留給人用。
 """
 import argparse
 import hmac
@@ -36,6 +38,12 @@ DEFAULT_AREA = "etch"
 MAX_BODY = 64 * 1024
 
 
+RPC_QUEUE = "r2r.rpc"
+RPC_CALLERS = ("mes", "dispatch")
+RPC_RECOMMEND = "recommendation.get"
+RPC_RESET = "thread.reset"
+
+
 class R2rService:
     def __init__(self, host, port, engine, token, http_address=("127.0.0.1", 8087), log_file=None,
                  client_id=CLIENT_ID, echo=print, amqp=None):
@@ -52,6 +60,9 @@ class R2rService:
         self.connected = threading.Event()
         # 有 RabbitMQ 時機台事件從 r2r.eap-events 收；MQTT 只用來發結果給 MES，不需要保留 session
         self.bus = fabbus.ServiceBus(amqp, "r2r", on_event=self.process, log=echo) if amqp else None
+        # RPC（階段 4）：MES 要配方參數、派工在 PM 後重設；HTTP 保留給人用（儀表板、curl）
+        self.rpc = (fabbus.RpcServer(amqp, "r2r-rpc", RPC_QUEUE, self._rpc, callers=RPC_CALLERS, log=echo)
+                    if amqp else None)
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=self.bus is not None)
         self.client.will_set(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)
         self.client.on_connect = self._on_connect
@@ -117,6 +128,34 @@ class R2rService:
 
     # ─────────────────────────── HTTP ───────────────────────────
 
+    # ───────────────── 給 HTTP 與 RPC 共用的操作（參數錯誤丟 fabbus.RpcError） ─────────────────
+
+    def recommend(self, body):
+        """下一批的配方參數（MES track-in 前呼叫）。"""
+        lot_id, equipment_id, ppid = body.get("lotId"), body.get("equipmentId"), body.get("ppid")
+        if not all(isinstance(v, str) and v for v in (lot_id, equipment_id, ppid)):
+            raise fabbus.RpcError("invalid_request", "lotId, equipmentId and ppid are required")
+        with self.lock:
+            response, events = self.engine.recommend(lot_id, equipment_id, ppid, body.get("operation"))
+        self.publish(events)
+        return response
+
+    def reset_thread(self, body):
+        """PM 之後重設控制器（派工呼叫）。"""
+        equipment_id, chamber = body.get("equipmentId"), body.get("chamber")
+        if not all(isinstance(v, str) and v for v in (equipment_id, chamber)):
+            raise fabbus.RpcError("invalid_request", "equipmentId and chamber are required")
+        with self.lock:
+            reset, events = self.engine.reset(equipment_id, chamber, body.get("ppid"), body.get("reason"))
+        self.publish(events)
+        return {"reset": reset}
+
+    def _rpc(self, operation, args, message):
+        handler = {RPC_RECOMMEND: self.recommend, RPC_RESET: self.reset_thread}.get(operation)
+        if handler is None:
+            raise fabbus.RpcError("unknown_operation", operation)
+        return handler(args)
+
     def _handler(self):
         service = self
 
@@ -169,6 +208,7 @@ class R2rService:
                 if self.path == "/health":
                     return self._reply(HTTPStatus.OK, {"service": "r2r", "mqtt": service.connected.is_set(),
                                                        "amqp": service.bus.connected if service.bus else None,
+                                                       "rpc": service.rpc.ready.is_set() if service.rpc else None,
                                                        **service.engine.counts})
                 if not self._authorized():
                     return
@@ -184,25 +224,13 @@ class R2rService:
                     body = self._body()
                 except ValueError as error:
                     return self._reply(HTTPStatus.BAD_REQUEST, {"error": "invalid_json", "reason": str(error)})
-                if self.path == "/recommendations":
-                    lot_id, equipment_id, ppid = body.get("lotId"), body.get("equipmentId"), body.get("ppid")
-                    if not all(isinstance(v, str) and v for v in (lot_id, equipment_id, ppid)):
-                        return self._reply(HTTPStatus.BAD_REQUEST, {"error": "invalid_request",
-                                                                    "reason": "lotId, equipmentId and ppid are required"})
-                    with service.lock:
-                        response, events = service.engine.recommend(lot_id, equipment_id, ppid, body.get("operation"))
-                    service.publish(events)
-                    return self._reply(HTTPStatus.OK, response)
-                if self.path == "/threads/reset":
-                    equipment_id, chamber = body.get("equipmentId"), body.get("chamber")
-                    if not all(isinstance(v, str) and v for v in (equipment_id, chamber)):
-                        return self._reply(HTTPStatus.BAD_REQUEST, {"error": "invalid_request",
-                                                                    "reason": "equipmentId and chamber are required"})
-                    with service.lock:
-                        reset, events = service.engine.reset(equipment_id, chamber, body.get("ppid"), body.get("reason"))
-                    service.publish(events)
-                    return self._reply(HTTPStatus.OK, {"reset": reset})
-                self._reply(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                operation = {"/recommendations": service.recommend, "/threads/reset": service.reset_thread}.get(self.path)
+                if operation is None:
+                    return self._reply(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                try:
+                    return self._reply(HTTPStatus.OK, operation(body))
+                except fabbus.RpcError as error:
+                    return self._reply(HTTPStatus.BAD_REQUEST, {"error": error.error, "reason": error.detail})
 
         return Handler
 
@@ -213,11 +241,15 @@ class R2rService:
         self.client.loop_start()
         if self.bus:
             self.bus.start()
+        if self.rpc:
+            self.rpc.start()
         threading.Thread(target=self.http.serve_forever, name="r2r-http", daemon=True).start()
 
     def stop(self):
         self.http.shutdown()
         self.http.server_close()
+        if self.rpc:
+            self.rpc.stop()
         if self.bus:
             self.bus.stop()
         info = self.client.publish(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)

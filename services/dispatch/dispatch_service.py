@@ -10,7 +10,8 @@
 - 在線狀態發布在 fab/dispatch/status（retained，異常斷線時由 Last Will 代發 OFFLINE）。
 - HTTP（Bearer token，/health 除外）：GET /queue、GET /decisions、GET /config、POST /config。
 - 預設關閉自動派工（--enabled 或 POST /config 打開），手動開工和自動派工不會同時搶同一台機台。
-- 加 --amqp 時（RabbitMQ 搬遷階段 2）事件同時發到 fab.events（routing key dispatch.{area}.{equipmentId}），心跳發到 fab.status。
+- 加 --amqp 時（RabbitMQ 搬遷階段 2）事件同時發到 fab.events（routing key dispatch.{area}.{equipmentId}），心跳發到 fab.status；
+  呼叫 MES（批次、track-in）與 R2R（PM 後重設）改走 RPC（階段 4）。
 """
 import argparse
 import hmac
@@ -211,13 +212,16 @@ def main(argv=None):
     parser.add_argument("--pm-seconds", type=float, default=60.0)
     parser.add_argument("--interval", type=float, default=2.0, help="檢查間隔（秒）")
     parser.add_argument("--log", help="派工事件另外附加到這個 JSONL 檔")
-    parser.add_argument("--amqp", help="RabbitMQ 的 AMQP URL：事件同時發到 fab.events")
+    parser.add_argument("--amqp", help="RabbitMQ 的 AMQP URL：事件同時發到 fab.events，呼叫 MES／R2R 改走 RPC")
     args = parser.parse_args(argv)
     token, mes_token = os.environ.get("DISPATCH_SERVICE_TOKEN", ""), os.environ.get("MES_SERVICE_TOKEN", "")
-    if len(token) < 32 or len(mes_token) < 32:
-        print("需要設定 DISPATCH_SERVICE_TOKEN 與 MES_SERVICE_TOKEN（至少 32 字元）", file=sys.stderr)
+    if len(token) < 32 or (len(mes_token) < 32 and not args.amqp):
+        print("需要設定 DISPATCH_SERVICE_TOKEN 與 MES_SERVICE_TOKEN（至少 32 字元；有 --amqp 時不需要 MES_SERVICE_TOKEN）",
+              file=sys.stderr)
         return 2
-    fab = FabClient(args.mes, args.equipment_api, args.r2r, mes_token, os.environ.get("R2R_SERVICE_TOKEN", ""))
+    # 有 RabbitMQ 時呼叫 MES 與 R2R 走 RPC（dispatch 帳號，broker 驗證身分），不需要它們的 token
+    rpc = fabbus.RpcClient(args.amqp, "dispatch-rpc", log=print) if args.amqp else None
+    fab = FabClient(args.mes, args.equipment_api, args.r2r, mes_token, os.environ.get("R2R_SERVICE_TOKEN", ""), rpc=rpc)
     dispatcher = Dispatcher(fab, args.equipment_id, args.rule, args.enabled, args.pm_every, args.pm_seconds)
     host, _, port = args.broker.rpartition(":")
     http_host, _, http_port = args.http.rpartition(":")
@@ -236,6 +240,8 @@ def main(argv=None):
             pass
     finally:
         service.stop()
+        if rpc:
+            rpc.close()
         print(json.dumps(dispatcher.counts, ensure_ascii=False))
     return 0
 
