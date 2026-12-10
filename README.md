@@ -160,7 +160,8 @@ poetry run pytest services/r2r/tests
 poetry run python services/dispatch/simulate.py
 ```
 
-也可以開啟離線 APS 模式，用 CP-SAT 滾動排程與三條派工規則比較準交率。安裝與執行方式、比較結果及即時派工實測見 [派工 README](services/dispatch/README.md)，介面見 [contracts/dispatch.md](contracts/dispatch.md)。
+使用 `--dual-tools` 啟動第二台蝕刻機並共用派工佇列。安裝 APS 依賴後可加 `--aps-shadow`，
+在儀表板比較實際 CR 選批與 CP-SAT 建議。離線模擬支援 `--aps --disruptions`，使用相同批次比較基準與故障、hold 情境。安裝與執行方式、比較結果及即時派工實測見 [派工 README](services/dispatch/README.md)，介面見 [contracts/dispatch.md](contracts/dispatch.md)。
 
 LAM 9600 金屬蝕刻資料上的多變量 FDC（PCA 和單變量 SPC 的比較）：
 

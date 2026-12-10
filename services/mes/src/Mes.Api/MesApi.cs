@@ -16,9 +16,12 @@ public static class MesApi
     public sealed record ReleaseRequest(string? ReleasedBy, string? Comment);
 
     public static WebApplication Create(LotService lots, IEapCommands eap, string url, string token, Func<object>? health = null,
-        Action<string, Dictionary<string, object?>>? log = null, IR2rAdvisor? r2r = null)
+        Action<string, Dictionary<string, object?>>? log = null, IR2rAdvisor? r2r = null) =>
+        Create(lots, new TrackInService(lots, eap, r2r, log), url, token, health);
+
+    internal static WebApplication Create(LotService lots, TrackInService trackIn, string url, string token,
+        Func<object>? health = null)
     {
-        var trackIn = new TrackInService(lots, eap, r2r, log);
         if (token.Length < 32)
             throw new ArgumentException("MES service token must contain at least 32 characters");
         var builder = WebApplication.CreateSlimBuilder();
@@ -96,7 +99,7 @@ public static class MesApi
     public static object View(LotService lots, Lot lot) => new
     {
         lot.LotId, lot.CarrierId, lot.Product, lot.RouteId, lot.State, lot.StepIndex,
-        operation = lot.Step?.Operation, equipmentId = lot.Step?.EquipmentId, ppid = lot.Step?.Ppid,
+        operation = lot.Step?.Operation, lot.EquipmentId, eligibleEquipmentIds = lots.EligibleEquipment(lot), ppid = lot.Step?.Ppid,
         onHold = lots.Holds(lot.LotId, activeOnly: true).Count > 0,
         activeHolds = lots.Holds(lot.LotId, activeOnly: true),
         lot.PauseRequested, lot.WaferIds, lot.CreatedAt, lot.UpdatedAt,

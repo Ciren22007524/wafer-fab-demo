@@ -96,7 +96,7 @@ EXCHANGES = [
     ("fab.dead", "direct", {}),
 ]
 
-EQUIPMENT = ["ETCH-DEMO-01"]
+EQUIPMENT = ["ETCH-DEMO-01", "ETCH-DEMO-02"]
 DELIVERY_LIMIT = 5  # 同一筆訊息處理失敗（nack）超過幾次就進 dead-letter
 
 

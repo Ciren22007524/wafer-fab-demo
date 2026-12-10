@@ -470,6 +470,15 @@
       }
     },
     {
+      "name": "eap.ETCH-DEMO-02.commands",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
       "name": "r2r.rpc",
       "vhost": "/fab",
       "durable": true,
@@ -586,6 +595,14 @@
       "destination": "eap.ETCH-DEMO-01.commands",
       "destination_type": "queue",
       "routing_key": "eap.ETCH-DEMO-01.commands",
+      "arguments": {}
+    },
+    {
+      "source": "fab.rpc",
+      "vhost": "/fab",
+      "destination": "eap.ETCH-DEMO-02.commands",
+      "destination_type": "queue",
+      "routing_key": "eap.ETCH-DEMO-02.commands",
       "arguments": {}
     },
     {

@@ -117,7 +117,7 @@ public sealed class CommandService
         if (value.Kind == EventKind.CarrierIdRead)
             dockedCarrier = carrierId;
         var reason = VerifyCarrier(value, out var lot);
-        sequence.Publish(events, () => sequence.Next(EquipmentInfo.EquipmentId, EventKind.CarrierCheck, DateTimeOffset.UtcNow) with
+        sequence.Publish(events, () => sequence.Next(link?.EquipmentId ?? EquipmentInfo.EquipmentId, EventKind.CarrierCheck, DateTimeOffset.UtcNow) with
         {
             CarrierId = carrierId, PortId = value.PortId, LotId = lot?.LotId, Ok = reason is null, Reason = reason,
             Secs = new SecsRef(3, 17),
@@ -261,7 +261,7 @@ public sealed class CommandService
             else if (actual != GoldenRecipes.Sha256[lot.Ppid])
                 reason = $"recipe {lot.Ppid} checksum mismatch";
         }
-        sequence.Publish(events, () => sequence.Next(EquipmentInfo.EquipmentId, EventKind.RmsCheck, DateTimeOffset.UtcNow) with
+        sequence.Publish(events, () => sequence.Next(link?.EquipmentId ?? EquipmentInfo.EquipmentId, EventKind.RmsCheck, DateTimeOffset.UtcNow) with
         {
             LotId = lot.LotId, Ppid = lot.Ppid, Ok = reason is null, Reason = reason, Secs = new SecsRef(7, 5),
         });

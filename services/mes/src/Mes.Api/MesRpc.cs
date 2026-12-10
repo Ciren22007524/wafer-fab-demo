@@ -6,20 +6,17 @@ namespace Mes.Api;
 
 internal sealed class EapRpcCommands(RpcClient client) : IEapCommands
 {
-    // 與 HTTP 模式相同，連到此 demo 的蝕刻機。
-    private const string Queue = "eap.ETCH-DEMO-01.commands";
+    public Task<EapReply> RegisterAsync(string payload, CancellationToken cancellation, string? commandId = null, string? equipmentId = null) =>
+        SendAsync("lot.register", JsonSerializer.Deserialize<JsonElement>(payload), commandId, equipmentId, cancellation);
 
-    public Task<EapReply> RegisterAsync(string payload, CancellationToken cancellation, string? commandId = null) =>
-        SendAsync("lot.register", JsonSerializer.Deserialize<JsonElement>(payload), commandId, cancellation);
+    public Task<EapReply> CommandAsync(string command, string lotId, CancellationToken cancellation, string? commandId = null, string? equipmentId = null) =>
+        SendAsync($"process.{command.ToLowerInvariant()}", new { lotId }, commandId, equipmentId, cancellation);
 
-    public Task<EapReply> CommandAsync(string command, string lotId, CancellationToken cancellation, string? commandId = null) =>
-        SendAsync($"process.{command.ToLowerInvariant()}", new { lotId }, commandId, cancellation);
-
-    private async Task<EapReply> SendAsync(string operation, object args, string? commandId, CancellationToken cancellation)
+    private async Task<EapReply> SendAsync(string operation, object args, string? commandId, string? equipmentId, CancellationToken cancellation)
     {
         try
         {
-            var reply = await client.CallAsync(Queue, operation, args, TimeSpan.FromSeconds(30), cancellation, commandId);
+            var reply = await client.CallAsync($"eap.{equipmentId ?? Routes.EtchDemo.Steps[0].EquipmentId}.commands", operation, args, TimeSpan.FromSeconds(30), cancellation, commandId);
             if (reply.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True)
             {
                 var result = reply.GetProperty("result");
@@ -75,11 +72,19 @@ internal sealed class MesRpc(LotService lots, TrackInService trackIn)
                     return RpcResult.Success(lots.ListLots(EapRpcCommands.Text(args, "state")).Select(lot => MesApi.View(lots, lot)).ToArray());
                 case "route.list": return RpcResult.Success(Routes.All.Values);
                 case "outbox.list": return RpcResult.Success(lots.Outbox(EapRpcCommands.Text(args, "status")));
+                case "lot.prepare":
+                    var target = EapRpcCommands.Text(args, "equipmentId");
+                    var prepareLot = EapRpcCommands.Text(args, "lotId");
+                    if (string.IsNullOrWhiteSpace(target) || string.IsNullOrWhiteSpace(prepareLot))
+                        return RpcResult.Failure("invalid_request");
+                    var reply = await trackIn.PrepareAsync(prepareLot, target, cancellation);
+                    return reply.Ok ? RpcResult.Success(new { equipmentId = target })
+                        : RpcResult.Failure("eap_rejected", new { status = reply.Status, eap = reply }, !reply.Transient);
                 case "lot.track-in":
                     var lotId = EapRpcCommands.Text(args, "lotId");
                     if (string.IsNullOrWhiteSpace(lotId))
                         return RpcResult.Failure("invalid_request");
-                    var result = await trackIn.RunAsync(lotId, cancellation);
+                    var result = await trackIn.RunAsync(lotId, cancellation, EapRpcCommands.Text(args, "equipmentId"));
                     return result.Lot is { } lot ? RpcResult.Success(MesApi.View(lots, lot))
                         : RpcResult.Failure("eap_rejected", new { status = result.Status, eap = result.Eap }, !result.Eap.Transient);
                 default: return RpcResult.Failure("unknown_operation");

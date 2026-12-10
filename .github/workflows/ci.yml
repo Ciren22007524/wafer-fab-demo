@@ -29,7 +29,7 @@ jobs:
             -v "$PWD/infra/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro" \
             rabbitmq:4-management
       - name: Install RabbitMQ readiness client
-        run: python3 -m pip install "pika>=1.3.2,<2"
+        run: python3 -m pip install -r services/dispatch/requirements-aps.txt "pika>=1.3.2,<2" "paho-mqtt>=2.1,<3" "amqtt>=0.12.2,<0.13"
       # 用 AMQP 登入判斷就緒（帳號來自 definitions.json，登得進去表示也載入完成）。
       # 不要用 docker exec rabbitmq-diagnostics：它以 root 執行，可能比 broker 先建立 .erlang.cookie，broker 就讀不到而啟動失敗。
       - name: Wait for RabbitMQ
@@ -40,6 +40,10 @@ jobs:
       - name: MES
         if: ${{ !cancelled() }}
         run: dotnet test services/mes/Mes.slnx --logger trx --results-directory TestResults/mes
+      - name: Fab hold and resume smoke test
+        run: python3 scripts/smoke_fab.py --rabbitmq external --skip-build
+      - name: Dual tool dispatch smoke test
+        run: python3 scripts/smoke_fab.py --rabbitmq external --skip-build --dual-tools --aps-shadow
       # 失敗的測試寫成 annotation，在 Summary 頁就看得到是哪個測試、錯誤訊息是什麼
       - name: Report failed tests
         if: ${{ failure() }}

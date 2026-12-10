@@ -9,19 +9,44 @@ internal sealed record TrackInResult(Lot? Lot, EapReply Eap)
 internal sealed class TrackInService(LotService lots, IEapCommands eap, IR2rAdvisor? r2r,
     Action<string, Dictionary<string, object?>>? log)
 {
-    public async Task<TrackInResult> RunAsync(string lotId, CancellationToken cancellation)
+    private readonly SemaphoreSlim trackInGate = new(1, 1);
+
+    public async Task<EapReply> PrepareAsync(string lotId, string equipmentId, CancellationToken cancellation)
     {
         var (lot, step) = lots.CheckTrackIn(lotId);
+        var selected = lots.SelectTool(lot, step, equipmentId);
+        return await eap.RegisterAsync(LotService.RegisterPayload(lot), cancellation, equipmentId: selected.EquipmentId);
+    }
+
+    public async Task<TrackInResult> RunAsync(string lotId, CancellationToken cancellation, string? equipmentId = null)
+    {
+        await trackInGate.WaitAsync(cancellation);
+        try { return await StartAsync(lotId, equipmentId, cancellation); }
+        finally { trackInGate.Release(); }
+    }
+
+    private async Task<TrackInResult> StartAsync(string lotId, string? equipmentId, CancellationToken cancellation)
+    {
+        var (lot, routeStep) = lots.CheckTrackIn(lotId);
+        var step = lots.SelectTool(lot, routeStep, equipmentId);
         var advice = r2r is null ? null : await r2r.RecommendAsync(lot, step, cancellation);
-        var registered = await eap.RegisterAsync(LotService.RegisterPayload(lot, advice?.Parameters), cancellation);
-        var started = registered.Ok ? await eap.CommandAsync("START", lotId, cancellation) : registered;
+        var registered = await eap.RegisterAsync(LotService.RegisterPayload(lot, advice?.Parameters), cancellation,
+            equipmentId: step.EquipmentId);
+        if (!registered.Ok)
+            return new(null, registered);
+        lots.ReserveTool(lotId, step.Operation, step.EquipmentId);
+        var started = await eap.CommandAsync("START", lotId, cancellation, equipmentId: step.EquipmentId);
         log?.Invoke("mes.track_in", new()
         {
             ["lotId"] = lotId, ["operation"] = step.Operation, ["eap"] = started.ToString(),
             ["r2r"] = advice is null ? null : advice.Available ? advice.Describe() : advice.Detail,
         });
         if (!started.Ok)
+        {
+            if (!started.Transient)
+                lots.ReleaseTool(lotId, step.Operation, step.EquipmentId);
             return new(null, started);
+        }
         if (advice is { Available: false })
             lots.Record(lotId, "R2R_UNAVAILABLE", "R2R", $"{advice.Detail}; recipe defaults used");
         else if (advice is { Parameters.Count: > 0 })

@@ -26,6 +26,8 @@ public sealed record HoldSignal(
 public sealed partial class LotService
 {
     public const int FoupSlots = 25;
+    public const string SecondaryEquipment = "ETCH-DEMO-02";
+    private readonly bool dualTools;
     public const string DefaultProduct = "DEMO-PRODUCT";
     /// <summary>派工優先順序：1 是急件（hot lot），數字越小越優先。</summary>
     public const int HotPriority = 1, DefaultPriority = 3, LowestPriority = 5;
@@ -41,10 +43,11 @@ public sealed partial class LotService
     private readonly TimeProvider clock;
     private readonly Lock gate = new();
 
-    public LotService(string databasePath, TimeProvider? clock = null)
+    public LotService(string databasePath, TimeProvider? clock = null, bool dualTools = false)
     {
         connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath, Pooling = true, DefaultTimeout = 30 }.ToString();
         this.clock = clock ?? TimeProvider.System;
+        this.dualTools = dualTools;
         Migrate();
     }
 
@@ -212,6 +215,65 @@ public sealed partial class LotService
         return (lot, step);
     }
 
+    public IReadOnlyList<string> EligibleEquipment(Lot lot)
+    {
+        if (lot.SelectedEquipmentId is { } selected)
+            return [selected];
+        if (lot.Step is not { } step)
+            return [];
+        return dualTools ? [step.EquipmentId, SecondaryEquipment] : [step.EquipmentId];
+    }
+
+    public RouteStep SelectTool(Lot lot, RouteStep step, string? equipmentId)
+    {
+        var selected = equipmentId ?? lot.EquipmentId!;
+        if (!EligibleEquipment(lot).Contains(selected, StringComparer.Ordinal))
+            throw new MesException(409, "equipment_not_eligible", $"{selected} cannot run {lot.LotId} at {step.Operation}");
+        return step with { EquipmentId = selected };
+    }
+
+    // 開工結果不明時保留選機，等同一台重試或收到開工事件，避免同批跨機台重送。
+    public void ReserveTool(string lotId, string operation, string equipmentId)
+    {
+        lock (gate)
+        {
+            var (lot, step) = CheckTrackIn(lotId);
+            if (step.Operation != operation)
+                throw new MesException(409, "operation_changed", $"{lotId} moved to {step.Operation}");
+            SelectTool(lot, step, equipmentId);
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            if (QueryLots(db, tx, """
+                WHERE lot_id <> $lot AND (selected_equipment_id = $tool
+                    OR (selected_equipment_id IS NULL AND state = 'RUNNING' AND $tool = $primary))
+                """, ("$lot", lotId), ("$tool", equipmentId), ("$primary", step.EquipmentId)).Any())
+                throw new MesException(409, "equipment_reserved", $"{equipmentId} is reserved for another lot");
+            UpdateLot(db, tx, lot, lot with { SelectedEquipmentId = equipmentId });
+            // Track-in 已在所選機台完成登記，另一台的舊登記不該擋住 PAUSE。
+            Execute(db, tx, """
+                UPDATE outbox SET status = $done, completed_at = $now, last_error = NULL
+                WHERE lot_id = $lot AND command = $register AND status = $pending
+                  AND COALESCE(equipment_id, $primary) <> $tool
+                """, ("$done", OutboxStatus.Done), ("$now", Now()), ("$lot", lotId),
+                ("$register", OutboxCommand.Register), ("$pending", OutboxStatus.Pending),
+                ("$primary", step.EquipmentId), ("$tool", equipmentId));
+            tx.Commit();
+        }
+    }
+
+    public void ReleaseTool(string lotId, string operation, string equipmentId)
+    {
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault();
+            if (lot is { State: LotState.Waiting } && lot.Step?.Operation == operation && lot.SelectedEquipmentId == equipmentId)
+                UpdateLot(db, tx, lot, lot with { SelectedEquipmentId = null });
+            tx.Commit();
+        }
+    }
+
     /// <summary>EAP 接受開工後記錄 track-in；EAP 的 PROCESS_STARTED 也會呼叫，兩邊誰先到都一樣。</summary>
     public Lot TrackIn(string lotId, string operation, string source, string? refId = null)
     {
@@ -223,7 +285,7 @@ public sealed partial class LotService
             if (lot.Step?.Operation != operation || lot.State != LotState.Waiting)
                 return lot;
             lot = UpdateLot(db, tx, lot, lot with { State = LotState.Running });
-            AddHistory(db, tx, lot, "TRACK_IN", source, $"{lot.Step!.EquipmentId} {lot.Step.Ppid}", refId);
+            AddHistory(db, tx, lot, "TRACK_IN", source, $"{lot.EquipmentId} {lot.Step!.Ppid}", refId);
             // 檢查完到機台真的開工之間剛好被 hold：馬上要求 PAUSE。
             if (QueryHolds(db, tx, lotId, activeOnly: true).Count > 0)
                 lot = RequestPause(db, tx, lot, "lot was on hold when processing started");
@@ -237,10 +299,11 @@ public sealed partial class LotService
     private Lot TrackOut(SqliteConnection db, SqliteTransaction tx, Lot lot, string source, string? refId)
     {
         var finished = lot.Step!;
+        var lotBeforeEquipment = lot.EquipmentId;
         var next = lot.StepIndex + 1;
         var state = next >= lot.Route.Steps.Count ? LotState.Completed : LotState.Waiting;
-        lot = UpdateLot(db, tx, lot, lot with { StepIndex = next, State = state, PauseRequested = false, WaitingSince = Now() });
-        AddHistory(db, tx, lot, "TRACK_OUT", source, $"finished {finished.Operation} on {finished.EquipmentId}", refId, finished.Operation);
+        lot = UpdateLot(db, tx, lot, lot with { StepIndex = next, State = state, PauseRequested = false, WaitingSince = Now(), SelectedEquipmentId = null });
+        AddHistory(db, tx, lot, "TRACK_OUT", source, $"finished {finished.Operation} on {lotBeforeEquipment}", refId, finished.Operation);
         if (state == LotState.Waiting)
             Enqueue(db, tx, lot, OutboxCommand.Register, RegisterPayload(lot));
         return lot;
@@ -329,7 +392,7 @@ public sealed partial class LotService
     /// 套用 EAP 事件（contracts/eap-events.md）：PROCESS_STARTED → track-in，PROCESS_COMPLETED → track-out。
     /// 以 eventId 去重（和狀態變更同一個交易），MQTT 重送不會重複過站。回傳 true 表示有改變。
     /// </summary>
-    public bool ApplyEapEvent(string eventId, string kind, string? lotId)
+    public bool ApplyEapEvent(string eventId, string kind, string? lotId, string? equipmentId = null, string? ppid = null)
     {
         if (kind is not ("PROCESS_STARTED" or "PROCESS_COMPLETED") || lotId is null)
             return false;
@@ -339,7 +402,8 @@ public sealed partial class LotService
             using var tx = db.BeginTransaction();
             var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault();
             // 不是 MES 建立的批次（例如模擬機台的 --auto-run）：不管。
-            if (lot is null || !FirstTime(db, tx, eventId, kind))
+            if (lot is null || (equipmentId is not null && equipmentId != lot.EquipmentId)
+                || (ppid is not null && ppid != lot.Step?.Ppid) || !FirstTime(db, tx, eventId, kind))
                 return false;
             if (kind == "PROCESS_STARTED" && lot.State == LotState.Waiting)
             {
@@ -416,6 +480,8 @@ public sealed partial class LotService
             using var db = Open();
             using var tx = db.BeginTransaction();
             var item = QueryOutbox(db, tx, "WHERE id = $id", ("$id", id)).Single();
+            if (item.Status != OutboxStatus.Pending)
+                return;
             Execute(db, tx, "UPDATE outbox SET status = $status, attempts = attempts + 1, completed_at = $now, last_error = $error WHERE id = $id",
                 ("$status", status), ("$now", Now()), ("$error", status == OutboxStatus.Done ? null : detail), ("$id", id));
             if (QueryLots(db, tx, "WHERE lot_id = $id", ("$id", item.LotId)).FirstOrDefault() is { } lot)
@@ -429,8 +495,8 @@ public sealed partial class LotService
         lock (gate)
         {
             using var db = Open();
-            Execute(db, null, "UPDATE outbox SET attempts = attempts + 1, last_error = $error, next_attempt_at = $next WHERE id = $id",
-                ("$error", error), ("$next", (clock.GetUtcNow() + delay).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")), ("$id", id));
+            Execute(db, null, "UPDATE outbox SET attempts = attempts + 1, last_error = $error, next_attempt_at = $next WHERE id = $id AND status = $pending",
+                ("$error", error), ("$pending", OutboxStatus.Pending), ("$next", (clock.GetUtcNow() + delay).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")), ("$id", id));
         }
     }
 
@@ -438,9 +504,9 @@ public sealed partial class LotService
     {
         var now = Now();
         Execute(db, tx, """
-            INSERT INTO outbox (lot_id, command, payload, status, attempts, created_at, next_attempt_at)
-            VALUES ($lot, $command, $payload, $status, 0, $now, $now)
-            """, ("$lot", lot.LotId), ("$command", command), ("$payload", payload), ("$status", OutboxStatus.Pending), ("$now", now));
+            INSERT INTO outbox (lot_id, command, payload, status, attempts, created_at, next_attempt_at, equipment_id)
+            VALUES ($lot, $command, $payload, $status, 0, $now, $now, $equipment)
+            """, ("$lot", lot.LotId), ("$command", command), ("$payload", payload), ("$status", OutboxStatus.Pending), ("$now", now), ("$equipment", lot.EquipmentId));
     }
 
     /// <summary>登記給 EAP 的內容；recipeParameters 是 R2R 給的配方參數，沒有時不帶。</summary>

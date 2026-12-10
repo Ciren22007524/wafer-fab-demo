@@ -8,6 +8,7 @@ for (var i = 0; i < args.Length - 1; i++)
 {
     options = args[i] switch
     {
+        "--equipment-id" => options with { EquipmentId = args[i + 1] },
         "--host" => options with { EquipmentHost = args[i + 1] },
         "--port" => options with { EquipmentPort = int.Parse(args[i + 1]) },
         "--heartbeat-seconds" => options with { HeartbeatInterval = TimeSpan.FromSeconds(double.Parse(args[i + 1])) },
@@ -35,9 +36,9 @@ var sequencer = new EventSequencer();
 var sinks = new List<IEventSink>();
 if (options.Mqtt is { } broker)
     sinks.Add(new MqttEventSink(broker.Split(':')[0], broker.Contains(':') ? int.Parse(broker.Split(':')[1]) : 1883,
-        EquipmentInfo.EquipmentId, sequencer.Epoch, log));
+        options.EquipmentId, sequencer.Epoch, log));
 if (options.Amqp is { } amqp)
-    sinks.Add(new AmqpEventSink(new Uri(amqp), EquipmentInfo.EquipmentId, sequencer.Epoch, log));
+    sinks.Add(new AmqpEventSink(new Uri(amqp), options.EquipmentId, sequencer.Epoch, log));
 await using IEventSink sink = sinks.Count switch
 {
     0 => new LogEventSink(log),
@@ -56,7 +57,7 @@ RpcServer? rpcServer = null;
 if (options.Amqp is { } rpcUrl)
 {
     var handler = new EapRpc(commands);
-    rpcServer = new RpcServer(new Uri(rpcUrl), $"eap.{EquipmentInfo.EquipmentId}.commands", new HashSet<string> { "mes" },
+    rpcServer = new RpcServer(new Uri(rpcUrl), $"eap.{options.EquipmentId}.commands", new HashSet<string> { "mes" },
         handler.HandleAsync, message => log.Event("eap.rpc", new() { ["detail"] = message }));
     tasks.Add(rpcServer.RunAsync(cancellation.Token));
 }

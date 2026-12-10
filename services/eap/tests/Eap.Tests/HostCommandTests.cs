@@ -551,7 +551,7 @@ public sealed class CommandIntegrationTests : IAsyncLifetime
         await Until(() => sink.Events.Count(e => e is { Kind: EventKind.WaferMap, LotId: "SIM-SPOOL" }) == 3, "maps after reconnect");
         var moves = sink.Events.Where(e => e is { Kind: EventKind.WaferArrived or EventKind.WaferDeparted, LotId: "SIM-SPOOL" }).ToArray();
         Assert.Equal(24, moves.Length); // 3 片 × 4 次搬送 × 離開／到達
-        Assert.Equal(0, equipment.SpooledCount);
+        await Until(() => equipment.SpooledCount == 0, "all buffered events replayed");
         Assert.True(link.OnlineCount >= 2);
     }
 
