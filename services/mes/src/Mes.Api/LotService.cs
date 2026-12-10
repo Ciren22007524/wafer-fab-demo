@@ -83,13 +83,13 @@ public sealed partial class LotService
     public IReadOnlyList<HistoryEntry> History(string lotId)
     {
         using var db = Open();
-        using var command = Command(db, null, "SELECT id, lot_id, at, action, operation, state, source, detail, ref_id FROM history WHERE lot_id = $id ORDER BY id",
+        using var command = Command(db, null, "SELECT id, lot_id, at, action, operation, state, source, detail, ref_id, equipment_id, ppid FROM history WHERE lot_id = $id ORDER BY id",
             ("$id", lotId));
         using var reader = command.ExecuteReader();
         var list = new List<HistoryEntry>();
         while (reader.Read())
             list.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), Text(reader, 4),
-                reader.GetString(5), reader.GetString(6), Text(reader, 7), Text(reader, 8)));
+                reader.GetString(5), reader.GetString(6), Text(reader, 7), Text(reader, 8), Text(reader, 9), Text(reader, 10)));
         return list;
     }
 
@@ -285,7 +285,8 @@ public sealed partial class LotService
             if (lot.Step?.Operation != operation || lot.State != LotState.Waiting)
                 return lot;
             lot = UpdateLot(db, tx, lot, lot with { State = LotState.Running });
-            AddHistory(db, tx, lot, "TRACK_IN", source, $"{lot.EquipmentId} {lot.Step!.Ppid}", refId);
+            AddHistory(db, tx, lot, "TRACK_IN", source, $"{lot.EquipmentId} {lot.Step!.Ppid}", refId,
+                equipmentId: lot.EquipmentId, ppid: lot.Step.Ppid);
             // 檢查完到機台真的開工之間剛好被 hold：馬上要求 PAUSE。
             if (QueryHolds(db, tx, lotId, activeOnly: true).Count > 0)
                 lot = RequestPause(db, tx, lot, "lot was on hold when processing started");
@@ -303,7 +304,7 @@ public sealed partial class LotService
         var next = lot.StepIndex + 1;
         var state = next >= lot.Route.Steps.Count ? LotState.Completed : LotState.Waiting;
         lot = UpdateLot(db, tx, lot, lot with { StepIndex = next, State = state, PauseRequested = false, WaitingSince = Now(), SelectedEquipmentId = null });
-        AddHistory(db, tx, lot, "TRACK_OUT", source, $"finished {finished.Operation} on {lotBeforeEquipment}", refId, finished.Operation);
+        AddHistory(db, tx, lot, "TRACK_OUT", source, $"finished {finished.Operation} on {lotBeforeEquipment}", refId, finished.Operation, lotBeforeEquipment, finished.Ppid);
         if (state == LotState.Waiting)
             Enqueue(db, tx, lot, OutboxCommand.Register, RegisterPayload(lot));
         return lot;
@@ -331,7 +332,7 @@ public sealed partial class LotService
     }
 
     private (Hold Hold, bool Created) PlaceHold(SqliteConnection db, SqliteTransaction tx, string lotId, string reasonCode, string source,
-        string? comment, string? waferId, string? refId)
+        string? comment, string? waferId, string? refId, string? equipmentId = null)
     {
         var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
         if (refId is not null && QueryHolds(db, tx, lotId, false).FirstOrDefault(h => h.RefId == refId) is { } same)
@@ -343,7 +344,8 @@ public sealed partial class LotService
             VALUES ($lot, $reason, $source, $comment, $wafer, $ref, $op, $now)
             """, ("$lot", lotId), ("$reason", reasonCode), ("$source", source), ("$comment", comment), ("$wafer", waferId),
             ("$ref", refId), ("$op", lot.Step?.Operation), ("$now", Now()));
-        AddHistory(db, tx, lot, "HOLD", source, $"#{id} {reasonCode}" + (comment is null ? "" : $": {comment}"), refId);
+        AddHistory(db, tx, lot, "HOLD", source, $"#{id} {reasonCode}" + (comment is null ? "" : $": {comment}"), refId,
+            equipmentId: equipmentId ?? (lot.State == LotState.Running ? lot.EquipmentId : null));
         if (lot.State == LotState.Running && !lot.PauseRequested)
             RequestPause(db, tx, lot, $"hold #{id} {reasonCode}");
         return (QueryHolds(db, tx, lotId, false).Single(h => h.HoldId == id), true);
@@ -365,7 +367,8 @@ public sealed partial class LotService
                 return hold;
             Execute(db, tx, "UPDATE holds SET released_at = $now, released_by = $by, release_comment = $comment WHERE hold_id = $id",
                 ("$now", Now()), ("$by", by), ("$comment", comment), ("$id", holdId));
-            AddHistory(db, tx, lot, "RELEASE", "API", $"#{holdId} {hold.ReasonCode} by {by}" + (comment is null ? "" : $": {comment}"));
+            AddHistory(db, tx, lot, "RELEASE", "API", $"#{holdId} {hold.ReasonCode} by {by}" + (comment is null ? "" : $": {comment}"),
+                equipmentId: lot.State == LotState.Running ? lot.EquipmentId : null);
             if (QueryHolds(db, tx, lotId, activeOnly: true).Count == 0 && lot.State == LotState.Running && lot.PauseRequested)
             {
                 lot = UpdateLot(db, tx, lot, lot with { PauseRequested = false });
@@ -408,7 +411,8 @@ public sealed partial class LotService
             if (kind == "PROCESS_STARTED" && lot.State == LotState.Waiting)
             {
                 lot = UpdateLot(db, tx, lot, lot with { State = LotState.Running });
-                AddHistory(db, tx, lot, "TRACK_IN", "EAP", "equipment started processing", eventId);
+                AddHistory(db, tx, lot, "TRACK_IN", "EAP", "equipment started processing", eventId,
+                    equipmentId: lot.EquipmentId, ppid: lot.Step?.Ppid);
                 if (QueryHolds(db, tx, lotId, activeOnly: true).Count > 0)
                     RequestPause(db, tx, lot, "lot was on hold when processing started");
             }
@@ -416,7 +420,8 @@ public sealed partial class LotService
                 TrackOut(db, tx, lot, "EAP", eventId);
             // 一般情況：API track-in 後機台回報開工，記下確認即可
             else if (kind == "PROCESS_STARTED" && lot.State == LotState.Running)
-                AddHistory(db, tx, lot, "PROCESS_STARTED", "EAP", "equipment confirmed processing started", eventId);
+                AddHistory(db, tx, lot, "PROCESS_STARTED", "EAP", "equipment confirmed processing started", eventId,
+                    equipmentId: lot.EquipmentId, ppid: lot.Step?.Ppid);
             else
                 AddHistory(db, tx, lot, "IGNORED_EVENT", "EAP", $"{kind} while {lot.State}", eventId);
             tx.Commit();
@@ -445,11 +450,11 @@ public sealed partial class LotService
             // 解除之後再出現 ALARM 就是新的異常，建立新的 hold。
             var active = QueryHolds(db, tx, lot.LotId, activeOnly: true).FirstOrDefault(h => h.ReasonCode == signal.ReasonCode);
             if (signal.Action == "HOLD_LOT" && lot.State != LotState.Completed && active is null)
-                PlaceHold(db, tx, lot.LotId, signal.ReasonCode, signal.Source, signal.Summary, signal.WaferId, signal.MessageId);
+                PlaceHold(db, tx, lot.LotId, signal.ReasonCode, signal.Source, signal.Summary, signal.WaferId, signal.MessageId, signal.EquipmentId);
             else if (active is not null)
-                AddHistory(db, tx, lot, signal.Kind, signal.Source, $"{signal.WaferId} {signal.Summary} (already on hold #{active.HoldId})", signal.MessageId);
+                AddHistory(db, tx, lot, signal.Kind, signal.Source, $"{signal.WaferId} {signal.Summary} (already on hold #{active.HoldId})", signal.MessageId, equipmentId: signal.EquipmentId);
             else
-                AddHistory(db, tx, lot, signal.Kind, signal.Source, $"{signal.WaferId} {signal.Summary}", signal.MessageId);
+                AddHistory(db, tx, lot, signal.Kind, signal.Source, $"{signal.WaferId} {signal.Summary}", signal.MessageId, equipmentId: signal.EquipmentId);
             tx.Commit();
             Notify();
             return true;
@@ -485,7 +490,7 @@ public sealed partial class LotService
             Execute(db, tx, "UPDATE outbox SET status = $status, attempts = attempts + 1, completed_at = $now, last_error = $error WHERE id = $id",
                 ("$status", status), ("$now", Now()), ("$error", status == OutboxStatus.Done ? null : detail), ("$id", id));
             if (QueryLots(db, tx, "WHERE lot_id = $id", ("$id", item.LotId)).FirstOrDefault() is { } lot)
-                AddHistory(db, tx, lot, status == OutboxStatus.Done ? $"EAP_{item.Command}" : $"EAP_{item.Command}_FAILED", "EAP", detail, $"outbox-{id}");
+                AddHistory(db, tx, lot, status == OutboxStatus.Done ? $"EAP_{item.Command}" : $"EAP_{item.Command}_FAILED", "EAP", detail, $"outbox-{id}", equipmentId: item.EquipmentId);
             tx.Commit();
         }
     }
@@ -516,14 +521,15 @@ public sealed partial class LotService
             : JsonSerializer.Serialize(new { lotId = lot.LotId, carrierId = lot.CarrierId, waferIds = lot.WaferIds, ppid = lot.Step!.Ppid });
 
     /// <summary>只記一筆履歷（例如 track-in 用的 R2R 參數），不改變批次狀態。</summary>
-    public void Record(string lotId, string action, string source, string? detail, string? refId = null)
+    public void Record(string lotId, string action, string source, string? detail, string? refId = null,
+        string? equipmentId = null, string? ppid = null)
     {
         lock (gate)
         {
             using var db = Open();
             using var tx = db.BeginTransaction();
             var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
-            AddHistory(db, tx, lot, action, source, detail, refId);
+            AddHistory(db, tx, lot, action, source, detail, refId, equipmentId: equipmentId, ppid: ppid);
             tx.Commit();
         }
     }

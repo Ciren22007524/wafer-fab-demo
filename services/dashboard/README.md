@@ -126,3 +126,15 @@ poetry run python scripts/smoke_fab.py --dual-tools --aps-shadow
 ```
 
 第二條命令需要 APS 依賴。兩個情境都使用暫存 MES 資料庫和服務紀錄。
+
+### 批次追溯
+
+在「批次追溯」輸入批號後查詢，依時間順序合併 MES 履歷與派工 JSONL。時間軸可看到加工站點、
+實際機台與配方、FDC／R2R 訊號、hold 與解除、改派時其他機台的 PM 狀態。CI 使用
+`LOT-E2E-DUAL` 驗證「第一台主蝕刻 → 第一台進入 PM → 第二台過蝕刻」。若要在儀表板操作同一情境，
+用 `poetry run python scripts/fab.py --dual-tools --dispatch --pm-every 1 --pm-seconds 30 --output-dir output/trace-demo`
+啟動一個新的展示目錄，送出一批，待批次過站後查詢該批號。
+
+MES 履歷保存在 SQLite。launcher 會將派工紀錄保存為 `dispatch-events.jsonl`，服務重啟後仍可查詢。
+單獨啟動派工服務時，若省略 `--log`，查詢使用記憶體的最近 50 筆事件。舊版 MES 履歷沒有
+結構化資料時，時間軸會由現有的開工與過站說明解析已記下的機台或配方。

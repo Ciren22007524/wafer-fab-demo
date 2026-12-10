@@ -69,3 +69,10 @@
 
 啟用 APS 影子且使用 CR 時，派工事件可帶 `apsShadow: {suggestedLotId, different, solveMs, status}`。
 `lotId` 仍是 CR 實際選中的批次。若影子端無法計算，以 `status` 標示。
+
+### 依批號查派工紀錄
+
+`GET /decisions?lotId=LOT-1001` 回傳該批的決策，最新在前。啟用 `--log` 時讀取已落地的
+完整 JSONL；沒有 JSONL 時查記憶體的最近事件。無紀錄回空陣列。
+
+雙機台的派工事件可帶 `peerTools: [{equipmentId, inPm}]`，表示選批時其他機台是否仍在 PM。

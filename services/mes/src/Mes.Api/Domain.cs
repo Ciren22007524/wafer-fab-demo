@@ -49,7 +49,7 @@ public sealed record Hold(
 }
 
 public sealed record HistoryEntry(
-    long Id, string LotId, string At, string Action, string? Operation, string State, string Source, string? Detail, string? RefId);
+    long Id, string LotId, string At, string Action, string? Operation, string State, string Source, string? Detail, string? RefId, string? EquipmentId = null, string? Ppid = null);
 
 /// <summary>待送給 EAP 的指令（outbox）：和造成它的狀態變更在同一個交易寫入，由背景依序送出。</summary>
 public sealed record OutboxItem(

@@ -12,6 +12,7 @@ from fab import DEMO_TOKENS, ROOT, port_open
 
 sys.path.insert(0, str(ROOT / "services" / "dashboard"))
 from fab_ops import FabClient  # noqa: E402
+from lot_trace import timeline  # noqa: E402
 
 
 def exercise(client):
@@ -30,7 +31,10 @@ def exercise(client):
     client.release(lot, hold["holdId"], "整廠驗收：已清除量測故障")
     client.wait("機台 RESUME", lambda: "EAP_RESUME" in {item["action"] for item in client.history(lot)},
                 interval=0.15)
-    actions = {item["action"] for item in client.history(lot)}
+    rows = timeline(client.history(lot), [])
+    actions = {item["action"] for item in rows}
+    if not any(row["action"] == "HOLD" and row["source"] == "FDC" and row["equipmentId"] == "ETCH-DEMO-01" for row in rows):
+        raise RuntimeError("追溯未記錄 FDC hold 的來源機台")
     expected = {"R2R_SETTINGS", "TRACK_IN", "HOLD", "EAP_PAUSE", "RELEASE", "EAP_RESUME"}
     if missing := expected - actions:
         raise RuntimeError(f"MES 履歷缺少：{sorted(missing)}")
@@ -54,6 +58,13 @@ def exercise_dual(client, verify_shadow):
                   if event["kind"] == "DISPATCHED" and event["lotId"] == lot]
     if [tool for _, tool in dispatched] != ["ETCH-DEMO-01", "ETCH-DEMO-02"] or not dispatched[0][0] < first_pm < dispatched[1][0]:
         raise RuntimeError(f"批次未在主機台 PM 時改派：{events}")
+    trace = timeline(client.history(lot), client.dispatch_decisions(lot))
+    starts = [(row["equipmentId"], row["ppid"]) for row in trace if row["action"] == "TRACK_IN"]
+    if starts != [("ETCH-DEMO-01", "ET-DEMO-A"), ("ETCH-DEMO-02", "ET-DEMO-B")]:
+        raise RuntimeError(f"追溯未記錄完整的機台與配方：{starts}")
+    if not any(row["action"] == "DISPATCHED" and row["equipmentId"] == "ETCH-DEMO-02"
+               and "ETCH-DEMO-01 保養中" in row["detail"] for row in trace):
+        raise RuntimeError("追溯未記錄改派時的 PM 狀態")
     if verify_shadow:
         shadow = events[dispatched[1][0]].get("apsShadow", {})
         if not shadow.get("suggestedLotId") or not shadow.get("solveMs", 0) > 0:

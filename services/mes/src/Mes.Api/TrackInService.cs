@@ -48,9 +48,11 @@ internal sealed class TrackInService(LotService lots, IEapCommands eap, IR2rAdvi
             return new(null, started);
         }
         if (advice is { Available: false })
-            lots.Record(lotId, "R2R_UNAVAILABLE", "R2R", $"{advice.Detail}; recipe defaults used");
+            lots.Record(lotId, "R2R_UNAVAILABLE", "R2R", $"{advice.Detail}; recipe defaults used",
+                equipmentId: step.EquipmentId, ppid: step.Ppid);
         else if (advice is { Parameters.Count: > 0 })
-            lots.Record(lotId, "R2R_SETTINGS", "R2R", advice.Describe(), advice.RecommendationId);
+            lots.Record(lotId, "R2R_SETTINGS", "R2R", advice.Describe(), advice.RecommendationId,
+                equipmentId: step.EquipmentId, ppid: step.Ppid);
         return new(lots.TrackIn(lotId, step.Operation, "API"), started);
     }
 }

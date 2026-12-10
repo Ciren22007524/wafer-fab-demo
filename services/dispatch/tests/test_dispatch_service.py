@@ -66,3 +66,15 @@ def test_http_requires_token_and_config_turns_dispatch_on(service):
     assert [(equipment, event["kind"]) for equipment, event in messages] == [
         ("ETCH-DEMO-01", "CONFIG_CHANGED"), ("ETCH-DEMO-01", "DISPATCHED"),
     ]
+
+
+def test_lot_decisions_use_the_full_jsonl_log(service):
+    _, _, port, _, tmp_path = service
+    with (tmp_path / "dispatch.jsonl").open("w", encoding="utf-8") as log:
+        for lot in ["LOT-1"] + ["OTHER"] * 55 + ["LOT-1"]:
+            log.write(json.dumps({"lotId": lot}) + "\n")
+        log.write("{incomplete")
+    assert call(port, "GET", "/decisions?lotId=LOT-1", token=None)[0] == 401
+    assert call(port, "GET", "/decisions?lotId=")[0] == 400
+    assert call(port, "GET", "/decisions?lotId=LOT-1") == (200, [{"lotId": "LOT-1"}, {"lotId": "LOT-1"}])
+    assert call(port, "GET", "/decisions?lotId=MISSING") == (200, [])

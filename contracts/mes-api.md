@@ -100,3 +100,6 @@ outbox 重送沿用 `mes-outbox-{id}`。
 
 雙機台模式下，派工從 lot 的 `eligibleEquipmentIds` 選擇機台。MES 在開工前持久化選擇，若開工結果不明，
 仍以同一台機台為重試目標。等候中的批次可透過 `lot.prepare` 對另一台符合資格的機台登記 FOUP。
+
+批次 `GET /lots/{lotId}/history` 的履歷可含 `equipmentId` 與 `ppid`。成功開工與過站使用該站實際機台及配方，
+分析訊號使用事件實際提供的機台。歷史資料中缺少這兩個欄位時回 `null`。
