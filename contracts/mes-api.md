@@ -49,6 +49,7 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
 | POST | `/lots/{lotId}/track-in` | 向 R2R 取參數（有設定時）、登記給 EAP（含 `recipeParameters`）並開工，成功才記 track-in | 409 `not_waiting`、`lot_on_hold`、`eap_rejected`（附 EAP 回覆）；502 EAP 連不上 |
 | GET／POST | `/lots/{lotId}/holds` | 列出／新增 hold `{reasonCode, comment?, waferId?}` | 409 `lot_completed` |
 | POST | `/lots/{lotId}/holds/{holdId}/release` | `{releasedBy, comment?}`；已解除的再送一次回原紀錄 | 400 `invalid_release`、404 `unknown_hold` |
+| POST | `/lots/{lotId}/holds/{holdId}/retain` | `{reviewedBy, comment, requestId}`；留置待查，記入履歷，成功回 204 | 400 `invalid_hold_review`、404 `unknown_hold`、409 `hold_released`、`hold_review_conflict` |
 | GET | `/outbox?status=` | 要送給 EAP 的指令與狀態（`PENDING`、`DONE`、`FAILED`） | |
 
 ## 一致性規則
@@ -74,6 +75,9 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
   `RECORD` 只記履歷。哪些事件要送、送 `HOLD_LOT` 還是 `RECORD` 由各服務決定（[lot-signals.md](lot-signals.md#目前的來源)）。
 - 不同原因各自判斷：FDC hold 還在時，良率監控的 hold 照樣建立，工程師要分別確認（壓力問題和晶圓圖上的問題不一定是同一件事）。
 - 加工中的批次出現第一筆有效 hold 時要求 EAP PAUSE；最後一筆 hold 解除、且之前要求過 PAUSE 時要求 RESUME。
+- 留置待查會把 hold 編號、處置人員及原因寫入 `HOLD_RETAINED` 履歷。批次、hold 和設備指令維持原狀。
+  `reviewedBy` 是 1–64 字元的帳號（與批號格式相同），`comment` 是 1–1000 字元的原因。
+  以同一批次的 `requestId`（UUID）重送相同處置會回 204；同 ID 換內容回 409。
 - 工程師 hold（`POST /lots/{lotId}/holds`）、FDC hold、良率 hold 可以同時存在，要全部解除才會 RESUME。
 
 ## RabbitMQ RPC（派工）

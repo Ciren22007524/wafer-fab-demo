@@ -138,6 +138,10 @@ class FabClient:
     def release(self, lot_id, hold_id, comment, released_by="engineer.dashboard"):
         return self.mes_call("POST", f"lots/{lot_id}/holds/{hold_id}/release", {"releasedBy": released_by, "comment": comment})
 
+    def retain_hold(self, lot_id, hold_id, reviewed_by, comment, request_id):
+        return self.mes_call("POST", f"lots/{lot_id}/holds/{hold_id}/retain",
+                             {"reviewedBy": reviewed_by, "comment": comment, "requestId": request_id})
+
     def wait(self, what, condition, seconds=30, interval=0.4):
         deadline = self._clock() + seconds
         while not condition():

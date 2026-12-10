@@ -376,6 +376,42 @@ public sealed partial class LotService
         return (QueryHolds(db, tx, lotId, false).Single(h => h.HoldId == id), true);
     }
 
+    public void RetainHold(string lotId, long holdId, string? reviewedBy, string? comment, Guid? requestId)
+    {
+        var actor = reviewedBy?.Trim() ?? "";
+        var note = comment?.Trim() ?? "";
+        if (!IdPattern().IsMatch(actor) || note.Length is 0 or > 1000 || requestId is null || requestId == Guid.Empty)
+            throw new MesException(400, "invalid_hold_review", "reviewedBy (operator ID), comment (1-1000 characters) and requestId (UUID) are required");
+
+        const string action = "HOLD_RETAINED";
+        var detail = FormattableString.Invariant($"#{holdId} by {actor}: {note}");
+        var reference = requestId.Value.ToString("D");
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
+            var hold = FindHold(db, tx, lotId, holdId);
+            using var prior = Command(db, tx, """
+                SELECT detail FROM history WHERE lot_id = $lot AND action = $action AND ref_id = $ref
+                """, ("$lot", lotId), ("$action", action), ("$ref", reference));
+            if (prior.ExecuteScalar() is string recorded)
+            {
+                if (recorded != detail)
+                    throw new MesException(409, "hold_review_conflict", "requestId is already used for a different review on this lot");
+                return;
+            }
+            if (!hold.Active)
+                throw new MesException(409, "hold_released", $"hold #{holdId} is already released");
+            AddHistory(db, tx, lot, action, "API", detail, reference, operation: hold.Operation);
+            tx.Commit();
+        }
+    }
+
+    private static Hold FindHold(SqliteConnection db, SqliteTransaction tx, string lotId, long holdId) =>
+        QueryHolds(db, tx, lotId, false).FirstOrDefault(h => h.HoldId == holdId)
+        ?? throw new MesException(404, "unknown_hold", $"lot {lotId} has no hold #{holdId}");
+
     /// <summary>解除 hold。冪等：已解除的再解除一次回傳原本的紀錄。最後一筆解除、且之前因 hold 要求過 PAUSE 時排入 RESUME。</summary>
     public Hold ReleaseHold(string lotId, long holdId, string? by, string? comment)
     {
@@ -386,8 +422,7 @@ public sealed partial class LotService
             using var db = Open();
             using var tx = db.BeginTransaction();
             var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
-            var hold = QueryHolds(db, tx, lotId, false).FirstOrDefault(h => h.HoldId == holdId)
-                ?? throw new MesException(404, "unknown_hold", $"lot {lotId} has no hold #{holdId}");
+            var hold = FindHold(db, tx, lotId, holdId);
             if (!hold.Active)
                 return hold;
             Execute(db, tx, "UPDATE holds SET released_at = $now, released_by = $by, release_comment = $comment WHERE hold_id = $id",

@@ -117,6 +117,31 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Retain_hold_records_one_review_on_retry_and_keeps_the_lot_blocked()
+    {
+        await CreateLot();
+        const string lotPath = "lots/LOT-0001";
+        var hold = lots.PlaceHold("LOT-0001", "ENGINEER_HOLD", "API").Hold;
+        var path = $"{lotPath}/holds/{hold.HoldId}";
+        var review = new { reviewedBy = "alice", comment = "check chamber trace", requestId = Guid.NewGuid() };
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(HttpMethod.Post, path + "/retain", review with { comment = " " })).Status);
+        var replies = await Task.WhenAll(Send(HttpMethod.Post, path + "/retain", review), Send(HttpMethod.Post, path + "/retain", review));
+        Assert.All(replies, reply => Assert.Equal(HttpStatusCode.NoContent, reply.Status));
+        var entry = Assert.Single(database.Open().History("LOT-0001"), item => item.Action == "HOLD_RETAINED");
+        Assert.Equal(($"#{hold.HoldId} by alice: check chamber trace", review.requestId.ToString(), hold.Operation),
+            (entry.Detail, entry.RefId, entry.Operation));
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(HttpMethod.Post, lotPath + "/track-in")).Status);
+        var (conflict, body) = await Send(HttpMethod.Post, path + "/retain", review with { reviewedBy = "bob" });
+        Assert.Equal((HttpStatusCode.Conflict, "hold_review_conflict"), (conflict, body.GetProperty("error").GetString()));
+
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Post, path + "/release", new { releasedBy = "alice", comment = "checked" })).Status);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(HttpMethod.Post, path + "/retain", review)).Status);
+        var (stale, error) = await Send(HttpMethod.Post, path + "/retain", review with { requestId = Guid.NewGuid() });
+        Assert.Equal((HttpStatusCode.Conflict, "hold_released"), (stale, error.GetProperty("error").GetString()));
+        Assert.Single(lots.History("LOT-0001"), item => item.Action == "HOLD_RETAINED");
+    }
+
+    [Fact]
     public async Task Priority_and_due_date_through_the_api()
     {
         var (_, created) = await Send(HttpMethod.Post, "lots",
