@@ -6,7 +6,7 @@ namespace Mes.Api;
 /// EAP 明確拒絕（例如批次已經不在加工）標成 FAILED 並記在履歷，不再重送。
 /// 同一個批次前一筆沒完成前不送下一筆，所以 PAUSE 一定比之後的 RESUME 先送。
 /// </summary>
-public sealed class OutboxDispatcher(LotService lots, EapClient eap, Action<string, Dictionary<string, object?>>? log = null)
+public sealed class OutboxDispatcher(LotService lots, IEapCommands eap, Action<string, Dictionary<string, object?>>? log = null)
 {
     public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
     public static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(60);
@@ -55,9 +55,10 @@ public sealed class OutboxDispatcher(LotService lots, EapClient eap, Action<stri
             var progressed = false;
             foreach (var item in due)
             {
+                var commandId = FormattableString.Invariant($"mes-outbox-{item.Id}");
                 var reply = item.Command == OutboxCommand.Register
-                    ? await eap.RegisterAsync(item.Payload!, cancellation)
-                    : await eap.CommandAsync(item.Command, item.LotId, cancellation);
+                    ? await eap.RegisterAsync(item.Payload!, cancellation, commandId)
+                    : await eap.CommandAsync(item.Command, item.LotId, cancellation, commandId);
                 sent++;
                 if (reply.Ok || reply.AlreadyDone)
                 {

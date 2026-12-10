@@ -1,6 +1,6 @@
 # ADR 0001：服務之間的訊息改用 RabbitMQ
 
-- 狀態：**已採用，實作中**：階段 1–3 完成，階段 4 進行中（Python 端完成，C# 端未做）（見[第 7 節](#7-分階段實作)）
+- 狀態：**已採用，實作中**：階段 1–4 完成，階段 5 待實作（見[第 7 節](#7-分階段實作)）
 - 日期：2026-12-10
 - 取代：目前的 MQTT（Mosquitto／開發用 amqtt）與服務之間的 HTTP 指令
 
@@ -162,7 +162,7 @@ equipmentId 不可以含 `.`。
 | --- | --- | --- |
 | MES → EAP | `eap.{equipmentId}.commands`（經 `fab.rpc`） | `lot.register`、`process.start`、`process.pause`、`process.resume` |
 | MES → R2R | `r2r.rpc` | `recommendation.get` |
-| 派工 → MES | `mes.rpc` | `lot.list`、`lot.track-in` |
+| 派工 → MES | `mes.rpc` | `lot.list`、`route.list`、`outbox.list`、`lot.track-in` |
 | 派工 → R2R | `r2r.rpc` | `thread.reset`（PM 後） |
 
 請求：
@@ -176,7 +176,7 @@ AMQP properties：`reply_to` = `amq.rabbitmq.reply-to`、`correlation_id` = `com
 錯誤碼沿用現有 HTTP API 的 `error` 值。
 
 - **逾時與重送**：請求設 `expiration`，過期就由 broker 丟掉，不會在呼叫方放棄之後才被執行。
-  MES 的 outbox 逾時後用**同一個 `commandId`** 重送；EAP 以 `commandId` 去重，重送的請求回覆第一次的結果。
+  MES 的 outbox 逾時後用**同一個 `commandId`** 重送；EAP 以 `commandId` 去重，重送的請求回覆第一次確定的結果；暫時性失敗可重新執行。
 - **順序**：每個批次的指令仍由 outbox 依序送出（前一筆完成才送下一筆，PAUSE 一定在 RESUME 前）。
 - **呼叫方不在線**：direct reply-to 的回覆只送給還連著的呼叫方；呼叫方斷線就收不到，靠逾時重送與去重處理。
 - **檢查呼叫者**：回覆方需要預設 exchange（`amq.default`）的 write 權限（實測確認），而預設 exchange 能直接送進任何 queue，
@@ -264,7 +264,7 @@ RPC 回覆經預設 exchange，所以 eap、r2r、mes 另外有 `amq.default` �
 | 1. 基礎 ✅ | `infra/rabbitmq/`（拓樸產生器與 definitions.json）；一鍵啟動腳本用 Docker 啟動 RabbitMQ；CI 啟動 RabbitMQ 跑整合測試；Python 匯流排封裝 `services/common/fabbus.py`（發布確認、手動 ack、dead-letter、心跳、RPC） | MQTT 照舊運作。C# 的封裝移到階段 2 和 EAP 一起做（要用 CI 驗證） |
 | 2. ① 事件 ✅ | EAP 改發 `fab.events`；FDC、良率、R2R、MES、儀表板改收 queue；心跳取代 retained 狀態 | EAP 這一階段**同時**發 MQTT 與 RabbitMQ，消費者可以一個一個搬 |
 | 3. ② 批次訊號 ✅ | MES 收 `mes.lot-signals`（通用格式＋來源對應表）；FDC、良率、R2R 改送批次訊號；摘要移到各服務 | 移除 MES 的 `fdc`／`yield`／`r2r` topic 處理 |
-| 4. ③ 指令（進行中） | MES → EAP、MES → R2R、派工 → MES／R2R 改 RPC | 機器之間的 HTTP 指令移除，給人用的 HTTP 保留 |
+| 4. ③ 指令（已完成） | MES → EAP、MES → R2R、派工 → MES／R2R 改 RPC | 服務間優先走 RPC，HTTP 過渡路徑留到階段 5 |
 | 5. 收尾 | 移除 MQTT 與 amqtt、paho-mqtt、MQTTnet；更新 README、architecture.md、全部契約 | – |
 
 驗證：這個雲端工作環境沒有 .NET SDK（下載網址被網路設定擋住），C# 的部分在本機跑 `dotnet test`
@@ -294,19 +294,15 @@ RPC 回覆經預設 exchange，所以 eap、r2r、mes 另外有 `amq.default` �
   和原本 MQTT 的安全性相同），讓 `--rabbitmq off` 的展示仍然能 hold。階段 5 移除。
 - 各服務的結果事件（`fab/…/fdc` 等與 `fab.events`）照發，給儀表板與之後的服務看；MES 不再訂閱。
 
-### 階段 4 的進度
+### 階段 4 的實際做法
 
-已完成（Python）：
-
-- **R2R**：`r2r.rpc` 的 `recommendation.get`、`thread.reset`（只接受 `mes`、`dispatch`），和 HTTP 共用 `recommend`／`reset_thread`。
-- **派工**：有 `--amqp` 時 `FabClient` 改用 RPC 呼叫 MES（`lot.list`、`route.list`、`outbox.list`、`lot.track-in`）
-  與 R2R（`thread.reset`），不需要 MES 的 token。模擬機台照舊用 HTTP。
-
-還沒做（C#）：
-
-- C# 的 RPC client／server（EAP 與 MES 共用一份原始碼）。
-- **EAP** 處理 `eap.{equipmentId}.commands`（`lot.register`、`process.start|pause|resume`，只接受 `mes`）。
-- **MES**：outbox 與 track-in 改用 RPC 呼叫 EAP（`commandId` = `mes-outbox-{id}`，逾時當成暫時性錯誤重送）、
-  R2R 改用 RPC；處理 `mes.rpc`（上面派工用的四個 operation，只接受 `dispatch`）。
-- 在 C# 端完成之前，用 `--amqp` 啟動的派工呼叫不到 MES（`mes.rpc` 沒有人處理）。
-- 測試、契約文件、一鍵啟動與本機測試用的 RPC 命令列工具。
+- **EAP 與 MES** 共用 `services/common/dotnet/FabRpc.cs`。每次呼叫在同一個 channel 訂閱 direct reply-to，再發布到
+  `fab.rpc`。服務端以 broker 驗證過的 `user_id` 檢查呼叫者，在記憶體保留最近 1000 筆已確定的回覆。
+- **EAP** 處理 `eap.{equipmentId}.commands` 的 `lot.register`、`process.start|pause|resume`，與 HTTP 共用指令服務。
+  機台離線等暫時性錯誤不快取，讓 MES 可以使用同一個 `commandId` 重試。
+- **MES** 的 outbox 使用 `mes-outbox-{id}` 重送。HTTP 與 RPC 共用 track-in，必要時向 `r2r.rpc` 取建議，
+  再透過 EAP 登記與開工。對派工提供 `mes.rpc` 的 `lot.list`、`route.list`、`outbox.list`、`lot.track-in`。
+- **R2R 與派工** 使用原有的 Python RPC。啟動器在 RabbitMQ 模式等 EAP、MES、R2R 的 RPC 消費者就緒。
+  `--rabbitmq off` 仍可跑 HTTP／MQTT；給人操作的 HTTP API 也保留。
+- **驗證**：Python 與 .NET 的 CI 都啟動 RabbitMQ 跑整合測試。本機可用 `scripts/rpc.py` 驗證指令（見
+  [RabbitMQ README](../../infra/rabbitmq/README.md)）。

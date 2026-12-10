@@ -6,6 +6,8 @@
     <ProjectReference Include="../Eap.Contracts/Eap.Contracts.csproj" />
     <PackageReference Include="MQTTnet" />
     <PackageReference Include="RabbitMQ.Client" />
+    <Compile Include="../../../common/dotnet/FabRpc.cs" Link="FabRpc.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="Eap.Tests" />
   </ItemGroup>
 </Project>

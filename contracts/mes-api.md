@@ -76,3 +76,23 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
 - 不同原因各自判斷：FDC hold 還在時，良率監控的 hold 照樣建立，工程師要分別確認（壓力問題和晶圓圖上的問題不一定是同一件事）。
 - 加工中的批次出現第一筆有效 hold 時要求 EAP PAUSE；最後一筆 hold 解除、且之前要求過 PAUSE 時要求 RESUME。
 - 工程師 hold（`POST /lots/{lotId}/holds`）、FDC hold、良率 hold 可以同時存在，要全部解除才會 RESUME。
+
+## RabbitMQ RPC（派工）
+
+用 `dispatch` 帳號，向 `fab.rpc` 發布，routing key 為 `mes.rpc`。RPC 格式見
+[ADR 0001 §4.5](../docs/adr/0001-rabbitmq-message-bus.md#45--指令rpc)。
+
+| Operation | args | result |
+| --- | --- | --- |
+| `lot.list` | `{state?}` | 同 `GET /lots` |
+| `route.list` | `{}` | 同 `GET /routes` |
+| `outbox.list` | `{status?}` | 同 `GET /outbox` |
+| `lot.track-in` | `{lotId}` | 同 `POST /lots/{lotId}/track-in` |
+
+MES 的業務拒絕回錯誤碼及 `detail: {status, reason}`；EAP 拒絕時為 `eap_rejected`，
+帶 `detail: {status, eap}`。
+
+MES 用 `mes` 帳號呼叫 `eap.{equipmentId}.commands`：`lot.register` 攜帶 EAP
+`POST /lots` 的內容，`process.start|pause|resume` 攜帶 `{lotId}`。
+EAP 成功回 `{hcack, reason}`，失敗回錯誤碼及 `detail: {status, hcack, reason}`。
+outbox 重送沿用 `mes-outbox-{id}`。

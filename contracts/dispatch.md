@@ -58,3 +58,9 @@
 | `CONFIG_CHANGED` | `POST /config` | `reason`（新設定的說明） |
 
 `dispatchEventId` 每筆唯一，訂閱端以此去重。派工事件只是紀錄：批次狀態以 MES 為準（track-in 由 MES 記履歷）。
+
+## RabbitMQ 模式
+
+派工用 `dispatch` 帳號，呼叫 [MES RPC](mes-api.md#rabbitmq-rpc派工) 的
+`lot.list`、`route.list`、`outbox.list`、`lot.track-in`，以及 [R2R RPC](r2r.md#rabbitmq-rpc)
+的 `thread.reset`。模擬機台的 FOUP 搬運與清潔仍用 HTTP。純 MQTT 展示模式則維持原先的 HTTP 呼叫。
