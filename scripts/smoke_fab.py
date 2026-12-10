@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from uuid import uuid4
 
 from fab import DEMO_TOKENS, ROOT, port_open
 
@@ -27,6 +28,10 @@ def exercise(client):
     client.wait("FDC hold 與機台 PAUSE", lambda: client.lot(lot)["onHold"]
                 and client.equipment_state()["processState"] == "PAUSED", interval=0.15)
     hold = next(hold for hold in client.lot(lot)["activeHolds"] if hold["reasonCode"] == "FDC_OOC")
+    client.retain_hold(lot, hold["holdId"], "engineer.smoke", "待確認壓力量測", str(uuid4()))
+    if (not client.lot(lot)["onHold"] or client.equipment_state()["processState"] != "PAUSED"
+            or any(item["action"] == "RESUME_REQUESTED" for item in client.history(lot))):
+        raise RuntimeError("FDC 留置待查後，批次和設備應維持 hold 與 PAUSE")
     client.fault("clear")
     client.release(lot, hold["holdId"], "整廠驗收：已清除量測故障")
     client.wait("機台 RESUME", lambda: "EAP_RESUME" in {item["action"] for item in client.history(lot)},
@@ -35,7 +40,7 @@ def exercise(client):
     actions = {item["action"] for item in rows}
     if not any(row["action"] == "HOLD" and row["source"] == "FDC" and row["equipmentId"] == "ETCH-DEMO-01" for row in rows):
         raise RuntimeError("追溯未記錄 FDC hold 的來源機台")
-    expected = {"R2R_SETTINGS", "TRACK_IN", "HOLD", "EAP_PAUSE", "RELEASE", "EAP_RESUME"}
+    expected = {"R2R_SETTINGS", "TRACK_IN", "HOLD", "EAP_PAUSE", "HOLD_RETAINED", "RELEASE", "EAP_RESUME"}
     if missing := expected - actions:
         raise RuntimeError(f"MES 履歷缺少：{sorted(missing)}")
 
@@ -90,6 +95,17 @@ def exercise_q_time_expiry(client):
         raise RuntimeError(f"逾時批次未停在下一站：{batch}")
 
 
+def release_expired_lot(client):
+    lot = "LOT-E2E-EXPIRED"
+    client.configure_dispatch(enabled=False)
+    hold = next(hold for hold in client.lot(lot)["activeHolds"] if hold["reasonCode"] == "QTIME_EXPIRED")
+    released = client.release(lot, hold["holdId"], "已確認逾時影響", released_by="engineer.smoke")
+    batch = client.lot(lot)
+    if (released["releasedBy"] != "engineer.smoke" or released["releaseComment"] != "已確認逾時影響"
+            or batch["onHold"] or batch["qTimeStatus"] != "RELEASED"):
+        raise RuntimeError(f"Q-time 放行結果不符：{batch}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rabbitmq", choices=("docker", "external"), default="docker")
@@ -139,6 +155,8 @@ def main(argv=None):
                     if args.q_time:
                         exercise_q_time_expiry(client)
                     exercise_dual(client, args.aps_shadow, args.q_time)
+                    if args.q_time:
+                        release_expired_lot(client)
                 else:
                     exercise(client)
             except Exception:
@@ -162,11 +180,11 @@ def main(argv=None):
                     launcher.wait()
                     raise
     if args.q_time:
-        print("Q-time 驗收通過：逾時 hold、接近到限的批次優先改派與追溯")
+        print("Q-time 驗收通過：逾時 hold 與放行、接近到限的批次優先改派與追溯")
     if args.aps_shadow:
         print("APS 影子驗收通過：派工事件含 CP-SAT 建議與求解時間")
     print("雙機台驗收通過：主機台開始加工 → PM → 第二台加工 → 批次完成"
-          if args.dual_tools else "整廠驗收通過：開工 → FDC hold → PAUSE → 解除 hold → RESUME")
+          if args.dual_tools else "整廠驗收通過：開工 → FDC hold → PAUSE → 留置待查 → 解除 hold → RESUME")
 
 
 if __name__ == "__main__":

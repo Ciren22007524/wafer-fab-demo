@@ -14,6 +14,7 @@ public static class MesApi
 {
     public sealed record HoldRequest(string? ReasonCode, string? Comment, string? WaferId);
     public sealed record ReleaseRequest(string? ReleasedBy, string? Comment);
+    public sealed record RetainHoldRequest(string? ReviewedBy, string? Comment, Guid? RequestId);
 
     public static WebApplication Create(LotService lots, IEapCommands eap, string url, string token, Func<object>? health = null,
         Action<string, Dictionary<string, object?>>? log = null, IR2rAdvisor? r2r = null) =>
@@ -90,6 +91,12 @@ public static class MesApi
         });
         app.MapPost("/lots/{lotId}/holds/{holdId:long}/release", (string lotId, long holdId, ReleaseRequest request) =>
             Results.Json(lots.ReleaseHold(lotId, holdId, request.ReleasedBy, request.Comment)));
+
+        app.MapPost("/lots/{lotId}/holds/{holdId:long}/retain", (string lotId, long holdId, RetainHoldRequest request) =>
+        {
+            lots.RetainHold(lotId, holdId, request.ReviewedBy, request.Comment, request.RequestId);
+            return Results.NoContent();
+        });
 
         app.MapGet("/outbox", (string? status) => Results.Json(lots.Outbox(status)));
         return app;
