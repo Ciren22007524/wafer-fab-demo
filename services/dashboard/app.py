@@ -278,6 +278,20 @@ def holds_panel(lots):
                     st.error(str(error))
 
 
+def q_time_label(row):
+    status = row.get("qTimeStatus")
+    if status == "EXPIRED":
+        return "已逾時"
+    if status == "RELEASED":
+        return "逾時已放行"
+    remaining = row.get("qTimeRemainingSeconds")
+    if remaining is None:
+        return "—"
+    minutes, seconds = divmod(remaining, 60)
+    warning = "快到限 " if status == "DUE_SOON" else ""
+    return f"{warning}{minutes:02d}:{seconds:02d}"
+
+
 def dispatch_panel(dispatches):
     st.subheader("派工")
     try:
@@ -297,9 +311,11 @@ def dispatch_panel(dispatches):
         } for tool in tools]), hide_index=True, width="stretch")
     queue = data["queue"]
     if queue:
+        show_q_time = any(row.get("qTimeDueAt") for row in queue)
         st.dataframe(pd.DataFrame([{
             "順位": row["rank"] or "—", "批號": row["lotId"], "站點": row["operation"],
             "優先": PRIORITIES.get(row["priority"], row["priority"]), "交期": short_time(row.get("dueAt")),
+            **({"Q-time": q_time_label(row)} if show_q_time else {}),
             "CR": row["criticalRatio"], "原因": row["reason"],
         } for row in queue]), hide_index=True, width="stretch")
     else:
@@ -314,7 +330,7 @@ def dispatch_panel(dispatches):
         if samples:
             st.markdown("**APS 影子決策**")
             st.dataframe(pd.DataFrame([{
-                "機台": d["equipmentId"], "CR 選批": d["lotId"],
+                "機台": d["equipmentId"], "實際選批": d["lotId"],
                 "APS 建議": d["apsShadow"].get("suggestedLotId", "—"),
                 "不同批": d["apsShadow"].get("different"), "求解毫秒": d["apsShadow"].get("solveMs"),
                 "結果": d["apsShadow"]["status"],

@@ -76,3 +76,9 @@
 完整 JSONL；沒有 JSONL 時查記憶體的最近事件。無紀錄回空陣列。
 
 雙機台的派工事件可帶 `peerTools: [{equipmentId, inPm}]`，表示選批時其他機台是否仍在 PM。
+
+### Q-time 排序
+
+若 MES 提供站間截止時間，`/queue` 會回傳 `qTimeDueAt`、`qTimeStatus`、
+`qTimeRemainingSeconds`。快到限的批次先依截止時間排序，同時間沿用目前派工規則。
+逾時批次的 `rank` 為 `null`，MES 會建立 hold。工程師放行後，該批在同一站恢復一般排序。

@@ -40,15 +40,17 @@ def exercise(client):
         raise RuntimeError(f"MES 履歷缺少：{sorted(missing)}")
 
 
-def exercise_dual(client, verify_shadow):
+def exercise_dual(client, verify_shadow, verify_q_time=False):
     lot = "LOT-E2E-DUAL"
-    client.create_lot(lot, "FOUP-E2E-DUAL", priority=1, wafer_count=3)
+    client.create_lot(lot, "FOUP-E2E-DUAL", priority=3 if verify_q_time else 1, wafer_count=3)
     client.configure_dispatch(enabled=True)
-    if verify_shadow:
+    if verify_shadow or verify_q_time:
         client.wait("主機台開工", lambda: client.lot(lot)["state"] == "RUNNING")
         client.configure_dispatch(enabled=False)
-        client.create_lot("LOT-E2E-PEER", "FOUP-E2E-PEER", wafer_count=3)
+        client.create_lot("LOT-E2E-PEER", "FOUP-E2E-PEER", priority=1 if verify_q_time else 3, wafer_count=3)
         client.wait("首批等待下一站", lambda: client.lot(lot)["state"] == "WAITING" and client.lot(lot)["stepIndex"] == 1)
+        if verify_q_time and client.lot(lot)["qTimeStatus"] != "DUE_SOON":
+            raise RuntimeError("等待下一站的批次沒有 Q-time 倒數")
         client.configure_dispatch(enabled=True)
     client.wait("批次完成兩站", lambda: client.lot(lot)["state"] == "COMPLETED", seconds=90)
     events = list(reversed(client.dispatch_decisions()))
@@ -65,10 +67,27 @@ def exercise_dual(client, verify_shadow):
     if not any(row["action"] == "DISPATCHED" and row["equipmentId"] == "ETCH-DEMO-02"
                and "ETCH-DEMO-01 保養中" in row["detail"] for row in trace):
         raise RuntimeError("追溯未記錄改派時的 PM 狀態")
+    if verify_q_time:
+        decision = events[dispatched[1][0]]
+        if "Q-time" not in decision["reason"] or not any(row["action"] == "QTIME_WINDOW" for row in trace):
+            raise RuntimeError("未看到 Q-time 優先派工或履歷")
+        if client.dispatch_decisions("LOT-E2E-EXPIRED"):
+            raise RuntimeError("Q-time 逾時批次不應進入派工")
     if verify_shadow:
         shadow = events[dispatched[1][0]].get("apsShadow", {})
         if not shadow.get("suggestedLotId") or not shadow.get("solveMs", 0) > 0:
             raise RuntimeError(f"第二台未記錄 APS 求解：{shadow}")
+
+
+def exercise_q_time_expiry(client):
+    lot = "LOT-E2E-EXPIRED"
+    client.create_lot(lot, "FOUP-E2E-EXPIRED", wafer_count=3)
+    client.run_lot(lot)
+    client.wait("Q-time 逾時 hold", lambda: any(
+        hold["reasonCode"] == "QTIME_EXPIRED" for hold in client.lot(lot)["activeHolds"]), seconds=45)
+    batch = client.lot(lot)
+    if batch["state"] != "WAITING" or batch["stepIndex"] != 1 or batch["qTimeStatus"] != "EXPIRED":
+        raise RuntimeError(f"逾時批次未停在下一站：{batch}")
 
 
 def main(argv=None):
@@ -76,10 +95,11 @@ def main(argv=None):
     parser.add_argument("--rabbitmq", choices=("docker", "external"), default="docker")
     parser.add_argument("--dual-tools", action="store_true")
     parser.add_argument("--aps-shadow", action="store_true")
+    parser.add_argument("--q-time", action="store_true", help="驗證 Q-time 優先改派與逾時 hold")
     parser.add_argument("--skip-build", action="store_true")
     args = parser.parse_args(argv)
-    if args.aps_shadow and not args.dual_tools:
-        parser.error("--aps-shadow 搭配 --dual-tools 驗收")
+    if (args.aps_shadow or args.q_time) and not args.dual_tools:
+        parser.error("--aps-shadow 或 --q-time 需搭配 --dual-tools 驗收")
     eap_port = 8095
     ports = [5000, 8084, 8086, 8087, 8088, eap_port]
     if args.dual_tools:
@@ -98,6 +118,8 @@ def main(argv=None):
             command.extend(("--dual-tools", "--pm-every", "1", "--pm-seconds", "30"))
         if args.aps_shadow:
             command.append("--aps-shadow")
+        if args.q_time:
+            command.extend(("--q-time-seconds", "16"))
         if args.skip_build:
             command.append("--skip-build")
         log_file = output / "launcher.log"
@@ -114,7 +136,9 @@ def main(argv=None):
 
                 client.wait("模擬廠就緒", ready, seconds=180)
                 if args.dual_tools:
-                    exercise_dual(client, args.aps_shadow)
+                    if args.q_time:
+                        exercise_q_time_expiry(client)
+                    exercise_dual(client, args.aps_shadow, args.q_time)
                 else:
                     exercise(client)
             except Exception:
@@ -137,8 +161,10 @@ def main(argv=None):
                     launcher.kill()
                     launcher.wait()
                     raise
+    if args.q_time:
+        print("Q-time 驗收通過：逾時 hold、接近到限的批次優先改派與追溯")
     if args.aps_shadow:
-        print("APS 影子驗收通過：實際由 CR 選批，派工事件含 CP-SAT 建議與求解時間")
+        print("APS 影子驗收通過：派工事件含 CP-SAT 建議與求解時間")
     print("雙機台驗收通過：主機台開始加工 → PM → 第二台加工 → 批次完成"
           if args.dual_tools else "整廠驗收通過：開工 → FDC hold → PAUSE → 解除 hold → RESUME")
 

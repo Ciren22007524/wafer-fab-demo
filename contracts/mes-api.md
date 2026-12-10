@@ -103,3 +103,14 @@ outbox 重送沿用 `mes-outbox-{id}`。
 
 批次 `GET /lots/{lotId}/history` 的履歷可含 `equipmentId` 與 `ppid`。成功開工與過站使用該站實際機台及配方，
 分析訊號使用事件實際提供的機台。歷史資料中缺少這兩個欄位時回 `null`。
+
+### Q-time 站間等待時限
+
+MES 啟動時可用 `--q-time-seconds <秒數>` 啟用新批次過站後的等待上限（預設 0，停用新時窗）。
+前一站 track-out 時寫入下站的 `qTimeDueAt`（UTC），批次的 `qTimeStatus` 在等待時提供
+`OPEN`、`DUE_SOON`（剩餘不超過 60 秒）、`EXPIRED` 或 `RELEASED`（逾時已經人工放行）。
+第一站與已有資料中未建立時窗的批次不會有 Q-time 截止。
+
+MES 每秒巡檢，track-in 前也檢查。到限時對同一批次同一站建立一筆 `QTIME_EXPIRED` hold，回
+`409 lot_on_hold`。已送出開工指令、但 MES 在截止後才收到確認時，照常記錄開工並要求 PAUSE。
+解除 Q-time hold 會放行目前這一站的 Q-time，其他 hold 仍要各自解除。已寫入時窗和處置結果會跨 MES 重啟保留。

@@ -21,7 +21,9 @@ public sealed partial class LotService
             priority INTEGER NOT NULL DEFAULT 3,
             due_at TEXT,
             waiting_since TEXT,
-            selected_equipment_id TEXT
+            selected_equipment_id TEXT,
+            q_time_due_at TEXT,
+            q_time_released INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS lots_carrier ON lots (carrier_id, state);
         CREATE TABLE IF NOT EXISTS holds (
@@ -95,6 +97,11 @@ public sealed partial class LotService
             Execute(db, null, "ALTER TABLE lots ADD COLUMN waiting_since TEXT; UPDATE lots SET waiting_since = updated_at;");
         if (!columns.Contains("selected_equipment_id"))
             Execute(db, null, "ALTER TABLE lots ADD COLUMN selected_equipment_id TEXT;");
+        if (!columns.Contains("q_time_due_at"))
+            Execute(db, null, "ALTER TABLE lots ADD COLUMN q_time_due_at TEXT;");
+        if (!columns.Contains("q_time_released"))
+            Execute(db, null, "ALTER TABLE lots ADD COLUMN q_time_released INTEGER NOT NULL DEFAULT 0;");
+        Execute(db, null, "CREATE INDEX IF NOT EXISTS lots_q_time_due ON lots (q_time_due_at) WHERE state = 'WAITING' AND q_time_released = 0;");
         using (var info = Command(db, null, "SELECT name FROM pragma_table_info('outbox') WHERE name = 'equipment_id'"))
             if (info.ExecuteScalar() is null)
                 Execute(db, null, "ALTER TABLE outbox ADD COLUMN equipment_id TEXT;");
@@ -144,7 +151,7 @@ public sealed partial class LotService
     {
         using var command = Command(db, tx, $"""
             SELECT lot_id, carrier_id, product, route_id, step_index, state, wafer_ids, pause_requested, created_at, updated_at,
-                   priority, due_at, waiting_since, selected_equipment_id
+                   priority, due_at, waiting_since, selected_equipment_id, q_time_due_at, q_time_released
             FROM lots {where}
             """, parameters);
         using var reader = command.ExecuteReader();
@@ -152,7 +159,7 @@ public sealed partial class LotService
         while (reader.Read())
             list.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4),
                 reader.GetString(5), JsonSerializer.Deserialize<string[]>(reader.GetString(6))!, reader.GetInt64(7) != 0,
-                reader.GetString(8), reader.GetString(9), reader.GetInt32(10), Text(reader, 11), Text(reader, 12), Text(reader, 13)));
+                reader.GetString(8), reader.GetString(9), reader.GetInt32(10), Text(reader, 11), Text(reader, 12), Text(reader, 13), Text(reader, 14), reader.GetInt64(15) != 0));
         return list;
     }
 
@@ -192,10 +199,12 @@ public sealed partial class LotService
         after = after with { UpdatedAt = Now() };
         Execute(db, tx, """
             UPDATE lots SET step_index = $step, state = $state, pause_requested = $pause, updated_at = $now,
-                            priority = $priority, due_at = $due, waiting_since = $waiting, selected_equipment_id = $equipment
+                            priority = $priority, due_at = $due, waiting_since = $waiting, selected_equipment_id = $equipment,
+                            q_time_due_at = $qtime, q_time_released = $qreleased
             WHERE lot_id = $id
             """, ("$step", after.StepIndex), ("$state", after.State), ("$pause", after.PauseRequested ? 1 : 0), ("$now", after.UpdatedAt),
-            ("$priority", after.Priority), ("$due", after.DueAt), ("$waiting", after.WaitingSince), ("$equipment", after.SelectedEquipmentId), ("$id", before.LotId));
+            ("$priority", after.Priority), ("$due", after.DueAt), ("$waiting", after.WaitingSince), ("$equipment", after.SelectedEquipmentId), ("$qtime", after.QTimeDueAt),
+            ("$qreleased", after.QTimeReleased ? 1 : 0), ("$id", before.LotId));
         return after;
     }
 

@@ -5,6 +5,7 @@
 - hold 中的批次不派；派工失敗（例如 EAP 拒絕）的批次 RETRY_SECONDS 內不再派，避免一直卡在同一批。
 - 每站的加工時間用實際觀察到的 track-in → 下一站（或完成）更新（EWMA），給 CR 估剩餘時間。
 """
+import math
 import time
 import uuid
 from collections import deque
@@ -91,6 +92,17 @@ class Dispatcher:
     def _estimate(self):
         return sum(self.step_seconds.values()) / len(self.step_seconds) if self.step_seconds else DEFAULT_STEP_SECONDS
 
+    @staticmethod
+    def _q_time(lot, now):
+        status = lot.get("qTimeStatus")
+        deadline = parse_time(lot.get("qTimeDueAt"))
+        if status not in ("OPEN", "DUE_SOON", "EXPIRED") or deadline is None:
+            return status, None
+        remaining = deadline - now
+        if status == "EXPIRED" or remaining <= 0:
+            return "EXPIRED", 0
+        return status, remaining
+
     def candidates(self, lots, now):
         """這台機台在等的批次。派工失敗冷卻中的視同不能派（和 hold 一樣列出原因）。"""
         out = []
@@ -104,7 +116,7 @@ class Dispatcher:
                 waiting_since=parse_time(lot.get("waitingSince") or lot.get("updatedAt")) or now,
                 priority=lot.get("priority", 3), due_at=parse_time(lot.get("dueAt")),
                 carrier_id=lot["carrierId"], wafer_count=len(lot["waferIds"]),
-                on_hold=bool(lot.get("onHold")) or cooling))
+                on_hold=bool(lot.get("onHold")) or cooling or self._q_time(lot, now)[0] == "EXPIRED"))
         return out
 
     def queue(self, lots, now=None):
@@ -112,20 +124,39 @@ class Dispatcher:
         now = self.clock() if now is None else now
         candidates = self.candidates(lots, now)
         by_id = {lot["lotId"]: lot for lot in lots}
+        q_times = {c.lot_id: self._q_time(by_id[c.lot_id], now) for c in candidates}
         ranked = rank(candidates, now, self.rule, self._estimate())
-        rows = [self._row(r.candidate, by_id, i + 1, r.critical_ratio, r.reason) for i, r in enumerate(ranked)]
+        # Q-time 迫近者先依到限時間排；其餘批次保留原派工規則。
+        ranked.sort(key=lambda r: q_times[r.candidate.lot_id][1]
+                    if q_times[r.candidate.lot_id][0] == "DUE_SOON" else float("inf"))
+        rows = []
+        for i, ranked_lot in enumerate(ranked, start=1):
+            c = ranked_lot.candidate
+            status, remaining = q_times[c.lot_id]
+            reason = ranked_lot.reason
+            if status == "DUE_SOON" and remaining is not None:
+                reason = f"Q-time 剩 {math.ceil(remaining)} 秒；{reason}"
+            rows.append(self._row(c, by_id, i, ranked_lot.critical_ratio, reason, status, remaining))
         for c in candidates:
-            if c.on_hold:
-                why = "hold 中" if by_id[c.lot_id].get("onHold") else \
-                    f"派工失敗，{self.retry_after[c.lot_id] - now:.0f} 秒後再試"
-                rows.append(self._row(c, by_id, None, None, why))
+            if not c.on_hold:
+                continue
+            status, remaining = q_times[c.lot_id]
+            if status == "EXPIRED":
+                reason = "Q-time 已逾時"
+            elif by_id[c.lot_id].get("onHold"):
+                reason = "hold 中"
+            else:
+                reason = f"派工失敗，{self.retry_after[c.lot_id] - now:.0f} 秒後再試"
+            rows.append(self._row(c, by_id, None, None, reason, status, remaining))
         return rows
 
     @staticmethod
-    def _row(c, by_id, rank_no, cr, reason):
+    def _row(c, by_id, rank_no, cr, reason, q_status, q_remaining):
         lot = by_id[c.lot_id]
         return {"rank": rank_no, "lotId": c.lot_id, "operation": c.operation, "priority": c.priority,
                 "dueAt": lot.get("dueAt"), "waitingSince": lot.get("waitingSince"),
+                "qTimeDueAt": lot.get("qTimeDueAt"), "qTimeStatus": q_status,
+                "qTimeRemainingSeconds": None if q_remaining is None else math.ceil(q_remaining),
                 "criticalRatio": None if cr is None else round(cr, 2), "reason": reason}
 
     # ─────────────────────────── 每次檢查 ───────────────────────────
