@@ -1,3 +1,4 @@
+using FabBus;
 using Eap.Contracts;
 using Eap.Host;
 
@@ -49,20 +50,29 @@ var substrates = new SubstrateTracker();
 link.EventReceived += substrates.Observe;
 var waferMaps = new WaferMapCollector(link, sink, sequencer, log, options.WaferMapDirectory, substrates);
 log.Event("eap.wafer_maps", new() { ["directory"] = options.WaferMapDirectory });
-var running = link.RunAsync(cancellation.Token);
+var commands = new CommandService(link, sink, sequencer, log);
+var tasks = new List<Task> { link.RunAsync(cancellation.Token) };
+RpcServer? rpcServer = null;
+if (options.Amqp is { } rpcUrl)
+{
+    var handler = new EapRpc(commands);
+    rpcServer = new RpcServer(new Uri(rpcUrl), $"eap.{EquipmentInfo.EquipmentId}.commands", new HashSet<string> { "mes" },
+        handler.HandleAsync, message => log.Event("eap.rpc", new() { ["detail"] = message }));
+    tasks.Add(rpcServer.RunAsync(cancellation.Token));
+}
 // 指令 HTTP：設定 EAP_SERVICE_TOKEN（至少 32 字元）才啟用；預設只綁 127.0.0.1:8085。
 var token = Environment.GetEnvironmentVariable("EAP_SERVICE_TOKEN");
 if (!string.IsNullOrEmpty(token))
 {
-    var api = CommandApi.Create(new CommandService(link, sink, sequencer, log), link, options.CommandUrl, token, substrates, waferMaps);
+    var api = CommandApi.Create(commands, link, options.CommandUrl, token, substrates, waferMaps, () => rpcServer?.Connected);
     await api.StartAsync(cancellation.Token);
     log.Event("eap.command_api", new() { ["url"] = options.CommandUrl });
-    await running;
+    await Task.WhenAll(tasks);
     await api.StopAsync(CancellationToken.None);
     await api.DisposeAsync();
 }
 else
 {
     log.Event("eap.command_api", new() { ["url"] = null, ["reason"] = "EAP_SERVICE_TOKEN not set" });
-    await running;
+    await Task.WhenAll(tasks);
 }

@@ -198,3 +198,54 @@ def test_dashboard_reads_events_and_heartbeats_from_rabbitmq(closing, eap):
     until(lambda: any(f.get("kind") == "PROCESS_STARTED" for f in state.snapshot()["feed"]))
     yield_bus.heartbeat._stopping.set()  # 不發 OFFLINE、只是停止心跳：看 stale
     until(lambda: state.snapshot()["status"]["yield"]["state"] == "STALE", timeout=5)
+
+
+def test_r2r_recommendation_and_dispatch_reset_over_rpc(mqtt_port, admin, closing, tmp_path):
+    from controller import R2rEngine
+    from fab_client import FabClient
+    from r2r_service import R2rService
+
+    service = R2rService("127.0.0.1", mqtt_port, R2rEngine(state_file=tmp_path / "state.json"), TOKEN,
+                         ("127.0.0.1", free_port()), echo=lambda _: None, amqp=url("r2r"))
+    service.start()
+    closing(service)
+    assert service.rpc.ready.wait(10)
+    mes = fabbus.RpcClient(url("mes"), "test-mes")
+    dispatch = fabbus.RpcClient(url("dispatch"), "test-dispatch")
+    closing(mes)
+    closing(dispatch)
+    result = mes.call("r2r.rpc", "recommendation.get", {
+        "lotId": "LOT-1", "equipmentId": EQ, "ppid": "ET-DEMO-A", "operation": "1100-MAIN-ETCH", "waferCount": 25,
+    })
+    assert result["recommendationId"]
+    assert "PM1.EtchTimeS" in result["parameters"]
+    client = FabClient(rpc=dispatch)
+    calls = []
+    client.sim_call = lambda *args: calls.append(args)
+    client.maintenance("PM1", EQ)
+    assert calls == [("POST", "maintenance", {"chamber": "PM1"})]
+
+
+def test_dispatch_uses_mes_rpc(admin, closing):
+    from fab_client import FabClient
+
+    calls = []
+    replies = {"lot.list": [{"lotId": "LOT-1"}], "route.list": [{"routeId": "R", "steps": [{}]}],
+               "outbox.list": [], "lot.track-in": {"state": "RUNNING"}}
+
+    def handle(operation, args, _):
+        calls.append((operation, args))
+        return replies[operation]
+
+    server = fabbus.RpcServer(url("mes"), "test-mes", "mes.rpc", handle, callers={"dispatch"}).start()
+    closing(server)
+    assert server.ready.wait(10)
+    dispatch = fabbus.RpcClient(url("dispatch"), "test-dispatch")
+    closing(dispatch)
+    client = FabClient(rpc=dispatch)
+    assert client.lots() == [{"lotId": "LOT-1"}]
+    assert client.routes() == {"R": 1}
+    assert client.pending_outbox() == []
+    assert client.track_in("LOT-1") == {"state": "RUNNING"}
+    assert calls == [("lot.list", {}), ("route.list", {}), ("outbox.list", {"status": "PENDING"}),
+                     ("lot.track-in", {"lotId": "LOT-1"})]

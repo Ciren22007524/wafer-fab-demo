@@ -55,3 +55,16 @@ rabbitmqctl import_definitions infra/rabbitmq/definitions.json
   MES 處理批次訊號時也要檢查 `user_id` 與 `source` 是否相符。
 - **auto-ack 的 consumer 取消時，已經送到本地緩衝的訊息就丟了**（pika 的 `channel.consume` 產生器取消後不會退回）。
   測試裡一筆一筆 consume 再 cancel 會漏訊息，要用同一個 consume 收完。
+
+## 手動呼叫 RPC
+
+用 `scripts/fab.py` 啟動模擬廠後，在另一個終端機執行：
+
+```sh
+poetry run python scripts/rpc.py --as dispatch mes.rpc lot.list '{"state":"WAITING"}'
+poetry run python scripts/rpc.py --as dispatch mes.rpc route.list
+poetry run python scripts/rpc.py --as mes r2r.rpc recommendation.get '{"lotId":"LOT-0001","equipmentId":"ETCH-DEMO-01","ppid":"ET-DEMO-A","operation":"1100-MAIN-ETCH","waferCount":25}'
+```
+
+第三個參數是 JSON 物件，可省略。範例只使用本機展示帳號。`--command-id` 可指定重送時沿用的 ID，
+`--timeout` 以秒為單位。CI 的 Python 與 .NET 整合測試都會使用測試專用 RabbitMQ。

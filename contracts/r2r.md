@@ -109,3 +109,10 @@ PM 清潔、換零件之後要呼叫，不然控制器會用舊的偏差補償�
 
 調整範圍比機台接受的 ±10% 窄（機台在 S16F11 檢查，超出就拒絕 process job）。
 控制器狀態存在 `--state` 檔（JSON），重新啟動後接著用。
+
+## RabbitMQ RPC
+
+`r2r.rpc` 只接受 `mes` 和 `dispatch`。向 `fab.rpc` 發布時 routing key 為 `r2r.rpc`。
+
+- `recommendation.get` 與 `POST /recommendations` 共用 args 與結果。MES 最多等 5 秒，失敗時沿用配方標稱值。
+- `thread.reset` 與 `POST /threads/reset` 共用 args 與結果。派工在 PM 清潔後呼叫。
