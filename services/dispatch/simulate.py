@@ -15,6 +15,7 @@ import heapq
 import random
 import sys
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -63,12 +64,13 @@ def make_lots(n, seed, load=LOAD, hot_fraction=HOT_FRACTION):
     return lots
 
 
-def simulate(lots, rule, pm_every=PM_EVERY, pm_minutes=PM_MINUTES):
+def simulate(lots, rule, pm_every=PM_EVERY, pm_minutes=PM_MINUTES, *, scheduler=None):
     """單機事件模擬。回傳完成的批次（含每站等待時間）與機台 PM 次數。時間單位：分。"""
     lots = [SimLot(l.lot_id, l.arrival, l.priority, l.due, list(l.times), waiting_since=l.arrival) for l in lots]
     arrivals = sorted(lots, key=lambda l: l.arrival)
     queue, done, finishing = [], [], []  # finishing：(完成時間, 批號, lot)
     now, busy_until, i, since_pm, pms = 0.0, 0.0, 0, 0, 0
+    step_minutes = tuple(minutes for _, minutes in STEPS)
     while len(done) < len(lots):
         # 1. 處理現在這個時間點的事件：到達、加工完成
         while i < len(arrivals) and arrivals[i].arrival <= now:
@@ -90,7 +92,12 @@ def simulate(lots, rule, pm_every=PM_EVERY, pm_minutes=PM_MINUTES):
             else:
                 ranked = rank([Candidate(l.lot_id, STEPS[l.step][0], len(STEPS) - l.step, l.waiting_since, l.priority, l.due)
                                for l in queue], now, rule, step_seconds=RAW_MINUTES / len(STEPS))
-                chosen = next(l for l in queue if l.lot_id == ranked[0].candidate.lot_id)
+                by_id = {lot.lot_id: lot for lot in queue}
+                if scheduler is None:
+                    chosen = by_id[ranked[0].candidate.lot_id]
+                else:
+                    ordered = [by_id[row.candidate.lot_id] for row in ranked]
+                    chosen = scheduler.choose(ordered, now, step_minutes, since_pm, pm_every, pm_minutes)
                 queue.remove(chosen)
                 chosen.waits.append(now - chosen.waiting_since)
                 busy_until = now + chosen.times[chosen.step]
@@ -122,13 +129,23 @@ def metrics(done, warmup=0.1):
     }
 
 
-def compare(runs=50, n_lots=300, load=LOAD, rules=RULES, **sim_args):
+def compare(runs=50, n_lots=300, load=LOAD, rules=RULES, *, scheduler_factory=None, **sim_args):
     rows = []
     for seed in range(runs):
         lots = make_lots(n_lots, seed, load)
         for rule in rules:
             done, pms = simulate(lots, rule, **sim_args)
             rows.append({"seed": seed, "rule": rule, "pms": pms, **metrics(done)})
+        if scheduler_factory is not None:
+            scheduler = scheduler_factory()
+            done, pms = simulate(lots, "CR", scheduler=scheduler, **sim_args)
+            times_ms = np.array(scheduler.solve_times) * 1000
+            rows.append({
+                "seed": seed, "rule": "CP-SAT", "pms": pms, **metrics(done),
+                "solves": len(times_ms), "fallbacks": scheduler.fallbacks,
+                "feasibleOnly": scheduler.feasible_only,
+                "solveP95Ms": np.percentile(times_ms, 95) if times_ms.size else np.nan,
+            })
     table = pd.DataFrame(rows)
     return table, table.groupby("rule", sort=False).mean(numeric_only=True).drop(columns="seed")
 
@@ -138,18 +155,40 @@ def main(argv=None):
     parser.add_argument("--runs", type=int, default=50)
     parser.add_argument("--lots", type=int, default=300)
     parser.add_argument("--load", type=float, default=LOAD)
+    parser.add_argument("--aps", action="store_true", help="加入 CP-SAT 滾動排程")
+    parser.add_argument("--aps-window", type=int, default=4, help="每次求解納入的最大批數")
+    parser.add_argument("--aps-time-ms", type=int, default=50, help="每次求解的時間上限（毫秒）")
     args = parser.parse_args(argv)
+    if args.runs < 1 or args.lots < 1 or not 0 < args.load <= 1:
+        parser.error("--runs、--lots 必須為正整數，--load 必須在 (0, 1] 內")
+    scheduler_factory = None
+    if args.aps:
+        if args.aps_window < 2 or args.aps_time_ms < 1:
+            parser.error("--aps-window 至少為 2，--aps-time-ms 必須大於 0")
+        try:
+            from aps import RollingScheduler
+        except ModuleNotFoundError as error:
+            if error.name != "ortools":
+                raise
+            parser.error("請先安裝 services/dispatch/requirements-aps.txt")
+        scheduler_factory = partial(RollingScheduler, args.aps_window, args.aps_time_ms / 1000)
+    filename = "dispatch-aps.csv" if args.aps else "dispatch-rules.csv"
     for load in sorted({0.70, args.load, 0.95}):
-        _, summary = compare(args.runs, args.lots, load)
+        _, summary = compare(args.runs, args.lots, load, scheduler_factory=scheduler_factory)
         print(f"\n機台負荷 {load:.0%}（{args.runs} 次 × {args.lots} 批，時間單位：分）")
         print(f"{'規則':10s}{'平均週期':>8s}{'P95':>8s}{'急件週期':>8s}{'一般週期':>8s}{'準交率':>8s}{'急件準交':>8s}{'一般準交':>8s}{'平均延遲':>8s}")
         for rule, r in summary.iterrows():
             print(f"{rule:10s}{r.cycleMean:10.0f}{r.cycleP95:10.0f}{r.hotCycleMean:10.0f}{r.normalCycleMean:10.0f}"
                   f"{r.onTime:10.1%}{r.hotOnTime:10.1%}{r.normalOnTime:10.1%}{r.tardinessMean:10.1f}")
+        if args.aps:
+            aps = summary.loc["CP-SAT"]
+            print(f"CP-SAT 每次模擬平均求解 {aps.solves:.1f} 次、"
+                  f"可行解 {aps.feasibleOnly:.1f} 次、CR 回退 {aps.fallbacks:.1f} 次；"
+                  f"各次模擬的求解耗時 P95 平均 {aps.solveP95Ms:.1f} ms")
         if load == args.load:
             OUTPUT_DIR.mkdir(exist_ok=True)
-            summary.to_csv(OUTPUT_DIR / "dispatch-rules.csv")
-    print(f"\n已存成 {OUTPUT_DIR / 'dispatch-rules.csv'}（負荷 {args.load:.0%}）")
+            summary.to_csv(OUTPUT_DIR / filename)
+    print(f"\n已存成 {OUTPUT_DIR / filename}（負荷 {args.load:.0%}）")
     return 0
 
 
