@@ -4,7 +4,7 @@ namespace Eap.Contracts;
 public static class EquipmentInfo
 {
     public const string EquipmentId = "ETCH-DEMO-01";
-    /// <summary>機台所屬區域（MQTT topic 第二層）。</summary>
+    /// <summary>機台所屬區域（AMQP routing key 第二段）。</summary>
     public const string Area = "etch";
     /// <summary>GEM MDLN：最多 20 字元。</summary>
     public const string ModelName = "ETCH-DEMO-ICP";

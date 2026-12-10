@@ -6,10 +6,10 @@ MES 管批次（一個 FOUP 一批）、路線、過站、hold／release 與履�
 | 方向 | 介面 | 內容 |
 | --- | --- | --- |
 | 操作員／上層系統 → MES | HTTP（本文件） | 建立批次、track-in、hold、release、查詢 |
-| MES → EAP | EAP 的 HTTP 指令 API（`POST /lots`、`/commands/start\|pause\|resume`） | 登記批次、開工、暫停、繼續 |
-| EAP → MES | RabbitMQ `mes.eap-events`（沒有 RabbitMQ 時 MQTT `fab/+/+/events`；[eap-events.md](eap-events.md)） | `PROCESS_STARTED` → track-in，`PROCESS_COMPLETED` → track-out |
-| FDC、良率監控、R2R → MES | 批次訊號：RabbitMQ `mes.lot-signals`（沒有 RabbitMQ 時 MQTT `fab/mes/{來源}/lot-signal`；[lot-signals.md](lot-signals.md)） | `HOLD_LOT` → 依原因碼 hold（`FDC_OOC`、`YIELD_PATTERN`、`R2R_OOS`），`RECORD` 只記履歷 |
-| MES → R2R | R2R 的 HTTP `POST /recommendations`（[r2r.md](r2r.md)） | track-in 前取每個 chamber 的配方參數（啟動時給 `--r2r-url` 才啟用） |
+| MES → EAP | EAP 指令 RPC（`POST /lots`、`/commands/start\|pause\|resume`） | 登記批次、開工、暫停、繼續 |
+| EAP → MES | RabbitMQ `mes.eap-events`（[eap-events.md](eap-events.md)） | `PROCESS_STARTED` → track-in，`PROCESS_COMPLETED` → track-out |
+| FDC、良率監控、R2R → MES | 批次訊號：RabbitMQ `mes.lot-signals`（[lot-signals.md](lot-signals.md)） | `HOLD_LOT` → 依原因碼 hold（`FDC_OOC`、`YIELD_PATTERN`、`R2R_OOS`），`RECORD` 只記履歷 |
+| MES → R2R | R2R RPC `recommendation.get`（[r2r.md](r2r.md)） | track-in 前取每個 chamber 的配方參數（啟動時給 `--r2r` 才啟用） |
 | 派工 → MES | HTTP `GET /lots`、`POST /lots/{lotId}/track-in`（[dispatch.md](dispatch.md)） | 依 `priority`、`dueAt`、`waitingSince` 決定下一批並 track-in |
 
 所有批號、片號與數值都是展示資料。
@@ -40,7 +40,7 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
 
 | 方法 | 路徑 | 內容 | 主要錯誤 |
 | --- | --- | --- | --- |
-| GET | `/health` | `{service, mqtt, applied, pendingOutbox}` | |
+| GET | `/health` | `{service, amqp, amqpApplied, rpc, pendingOutbox, r2r}` | |
 | GET | `/routes` | 路線與各站 | |
 | POST | `/lots` | `{lotId, carrierId, waferCount 或 waferIds, product?, routeId?, priority?, dueAt?}`；新建 201，同內容重送 200 | 400 `invalid_lot`、`invalid_priority`、`invalid_due_at`、409 `lot_exists`、`carrier_in_use` |
 | GET | `/lots?state=`、`/lots/{lotId}` | 批次、目前站別、`activeHolds`、`priority`、`dueAt`、`waitingSince` | 404 `unknown_lot` |
@@ -63,7 +63,6 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
   重送或 MES 重啟後補收都不會重複過站或重複 hold。去重紀錄保留 7 天。
 - **RabbitMQ**（`--amqp`）：`mes.eap-events`、`mes.lot-signals` 是 single active consumer 的 quorum queue；處理成功才 ack，
   資料庫錯誤等暫時性問題 nack 重送，第 5 次失敗進 `{queue}.dead`。
-- **MQTT**（沒有 `--amqp` 時）：固定 client id、clean session = false、QoS 1；處理成功才回 PUBACK，失敗時主動斷線讓 broker 重送。
 - **track-in 的兩個來源**：API 的 track-in 與 EAP 的 `PROCESS_STARTED` 誰先到都一樣。
   開工時批次已經有 hold（例如檢查與開工之間剛好被 hold）：馬上要求 PAUSE。
 - **track-out**：`PROCESS_COMPLETED` 時前進到下一站，有 hold 也照記（加工已經做完）；下一站重新登記給 EAP（配方不同）。

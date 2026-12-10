@@ -1,23 +1,18 @@
-# EAP 事件契約（MQTT）
+# EAP 事件契約（RabbitMQ）
 
-EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 MQTT，另外發布 EAP 自己的檢查結果
+EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 RabbitMQ，另外發布 EAP 自己的檢查結果
 （配方、載具）與用 Stream 12 取回的晶圓圖。下游（FDC、良率分析、MES）只依這份契約訂閱，不直接碰 SECS。
 所有機台、批號、片號與數值都是展示資料。
 
-## Topic
+## RabbitMQ
 
-| Topic | QoS | retained | 內容 |
-| --- | --- | --- | --- |
-| `fab/{area}/{equipmentId}/events` | 1 | 否 | 事件，一則訊息一筆 JSON |
-| `fab/{area}/{equipmentId}/status` | 1 | 是 | `{"state":"ONLINE"｜"OFFLINE","equipmentId":"…","epoch":"…"}` |
+| Exchange | Routing key | 內容 |
+| --- | --- | --- |
+| `fab.events` | `eap.{area}.{equipmentId}` | 一則訊息一筆 JSON 事件 |
+| `fab.status` | `eap.{equipmentId}` | `ONLINE` 心跳與正常結束時的 `OFFLINE` |
 
-目前只有一台模擬蝕刻機：`area` 為 `etch`、`equipmentId` 為 `ETCH-DEMO-01`，
-也就是 `fab/etch/ETCH-DEMO-01/events`。訂閱整個廠區用 `fab/#`，只看蝕刻區用 `fab/etch/+/events`。
-
-- EAP 連上 broker 時發布 `ONLINE`；正常結束時發布 `OFFLINE`；異常斷線時由 broker 依 Last Will 代發 `OFFLINE`。
-- `status` 表示 EAP 程式是否在線；機台的 HSMS 連線狀態另以 `CONNECTION` 事件表示。
-- broker 斷線期間，EAP 把事件暫存在記憶體佇列（上限 10000 筆，滿了丟最舊的），重連後依序補送。
-- 機台和 EAP 之間 HSMS 斷線時，機台把事件暫存（spool），EAP 重新連線、重新啟用事件後補送。
+- EAP 正常結束時發布 `OFFLINE`，心跳逾時視為離線。HSMS 連線另以 `CONNECTION` 表示。
+- Broker 暫時斷線時，EAP 在記憶體保留最多 10000 筆未確認事件，重連補送。機台也保留 HSMS 斷線期間的事件。
 
 ## 事件格式
 

@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Net.Http.Headers;
 using System.Text.Json;
 
 namespace Mes.Api;
@@ -23,37 +22,8 @@ public interface IR2rAdvisor
     Task<R2rAdvice> RecommendAsync(Lot lot, RouteStep step, CancellationToken cancellation);
 }
 
-/// <summary>呼叫 R2R 服務（services/r2r，見 contracts/r2r.md）的 POST /recommendations。</summary>
-public sealed class R2rClient(HttpClient http) : IR2rAdvisor
+internal static class R2rPayload
 {
-    public static HttpClient CreateHttp(string baseUrl, string token)
-    {
-        // track-in 在等它：R2R 沒回應時不能讓 track-in 卡住太久。
-        var http = new HttpClient { BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(5) };
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        return http;
-    }
-
-    public async Task<R2rAdvice> RecommendAsync(Lot lot, RouteStep step, CancellationToken cancellation)
-    {
-        try
-        {
-            // 用 StringContent 送出完整長度（Content-Length）；JsonContent 會用 chunked 傳送，簡單的 HTTP 伺服器不一定支援。
-            var payload = JsonSerializer.Serialize(Request(lot, step));
-            using var response = await http.PostAsync("recommendations", new StringContent(payload, System.Text.Encoding.UTF8, "application/json"), cancellation);
-            var body = await response.Content.ReadAsStringAsync(cancellation);
-            if (!response.IsSuccessStatusCode)
-                return R2rAdvice.Unavailable($"R2R {(int)response.StatusCode}: {(body.Length > 200 ? body[..200] : body)}");
-            using var json = JsonDocument.Parse(body);
-            return Parse(json.RootElement);
-        }
-        catch (Exception failure) when (failure is HttpRequestException or JsonException
-            or TaskCanceledException && !cancellation.IsCancellationRequested)
-        {
-            return R2rAdvice.Unavailable($"R2R unreachable: {failure.Message}");
-        }
-    }
-
     internal static object Request(Lot lot, RouteStep step) => new
     {
         lotId = lot.LotId, equipmentId = step.EquipmentId, ppid = step.Ppid, operation = step.Operation, waferCount = lot.WaferIds.Count,

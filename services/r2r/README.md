@@ -5,7 +5,7 @@ R2R 用每片的量測估計這個偏差，在下一批 track-in 時調整每個
 所有機台、批號、片號與數值都是展示資料，蝕刻模型與參數都是自訂的，不代表任何真實製程。
 
 ```text
-機台 integrated metrology ──METROLOGY（深度、實際用的蝕刻時間）──▶ EAP ──MQTT──▶ R2R：EWMA 更新偏差
+機台 integrated metrology ──METROLOGY（深度、實際用的蝕刻時間）──▶ EAP ──RabbitMQ──▶ R2R：EWMA 更新偏差
 MES track-in ──POST /recommendations──▶ R2R：PM1.EtchTimeS、PM2.EtchTimeS
 MES ──▶ EAP ──S16F11 PRRECIPEMETHOD=2（配方參數）──▶ 機台用調整後的時間加工
 深度超出規格 ──R2R_ALARM（HOLD_LOT）──▶ MES：R2R_OOS hold → EAP 暫停機台
@@ -19,8 +19,8 @@ MES ──▶ EAP ──S16F11 PRRECIPEMETHOD=2（配方參數）──▶ 機�
 | --- | --- |
 | 模擬機台 | 蝕刻深度模型（`EtchModel.cs`）：PM2 基準速率慢 1.5%、每片老化 0.04%、PM 清潔回到基準；`etch-rate` 故障讓 PM1 速率掉 7%。每片加工完回報 CEID 310（深度 nm、實際蝕刻時間）。S16F11 接受 PRRECIPEMETHOD=2 與 `{PM1,PM2}.EtchTimeS`，超出配方 `etchTimeS` ±10% 就拒絕 process job。控制介面多了 `POST /maintenance` |
 | EAP | CEID 310 → `METROLOGY` 事件（`value`、`unit`、`etchTimeS`、`ppid`）；`POST /lots` 接受 `recipeParameters`，建立 process job 時帶給機台 |
-| MES | `--r2r-url`：track-in 前向 R2R 要參數，連同配方登記給 EAP；履歷記 `R2R_SETTINGS`。R2R 沒回應時照常開工（`R2R_UNAVAILABLE`），R2R 停機不擋生產。`R2R_ALARM`、`R2R_WARNING` 由 R2R 另外送[批次訊號](../../contracts/lot-signals.md)，`HOLD_LOT` → `R2R_OOS` hold |
-| R2R | `controller.py`（EWMA、建議、重設、狀態檔）、`r2r_service.py`（MQTT、HTTP） |
+| MES | `--r2r`：track-in 前向 R2R 要參數，連同配方登記給 EAP；履歷記 `R2R_SETTINGS`。R2R 沒回應時照常開工（`R2R_UNAVAILABLE`），R2R 停機不擋生產。`R2R_ALARM`、`R2R_WARNING` 由 R2R 另外送[批次訊號](../../contracts/lot-signals.md)，`HOLD_LOT` → `R2R_OOS` hold |
+| R2R | `controller.py`（EWMA、建議、重設、狀態檔）、`r2r_service.py`（RabbitMQ、HTTP） |
 | 儀表板 | 每個 chamber 一張深度圖（有 R2R、無 R2R 的估計、規格）、每片的蝕刻時間、track-in 的參數；`etch-rate` 故障、PM 清潔（清潔 chamber 並重設 R2R） |
 
 ## 執行
@@ -29,10 +29,10 @@ MES ──▶ EAP ──S16F11 PRRECIPEMETHOD=2（配方參數）──▶ 機�
 
 ```powershell
 $env:R2R_SERVICE_TOKEN = "r2r-demo-token-at-least-32-characters"
-poetry run python services/r2r/r2r_service.py --broker localhost:1883 --http 127.0.0.1:8087 --state output/r2r-state.json
+poetry run python services/r2r/r2r_service.py --amqp amqp://r2r:r2r-demo-password@127.0.0.1:5672/%2Ffab --http 127.0.0.1:8087 --state output/r2r-state.json
 ```
 
-MES 加 `--r2r-url http://127.0.0.1:8087`，並設定同一個 `R2R_SERVICE_TOKEN`。
+MES 加 `--r2r` 啟用配方建議 RPC；`R2R_SERVICE_TOKEN` 供人工 HTTP API 使用。
 
 ## 控制器
 
@@ -97,7 +97,7 @@ poetry run pytest services/r2r/tests
 
 - 控制器：第一批用標稱值、不受控的配方不給參數、慢的 chamber 收斂到目標、有雜訊與老化時贏過不調整、
   超規 hold（同批同 chamber 只一次）與下一批的補償、碰到上限時警告、重送與不合理的量測不更新、重設與重啟後還原、設定檢查。
-- 服務：真實的 MQTT broker 上收 METROLOGY、發 R2R 事件、HTTP 建議與重設、token 檢查、chunked body。
+- 服務：RabbitMQ 上收 METROLOGY、發 R2R 事件、HTTP 建議與重設、token 檢查、chunked body。
 
 另外 EAP 3 個（process job 的參數檢查、METROLOGY 帶實際蝕刻時間、老化與清潔）、MES 4 個（track-in 帶參數、
 R2R 停機照常開工、不受控的站點、R2R hold）、儀表板 3 個。

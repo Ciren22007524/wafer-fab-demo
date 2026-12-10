@@ -9,7 +9,7 @@ namespace Eap.Host;
 /// <summary>
 /// 發布到 RabbitMQ（docs/adr/0001-rabbitmq-message-bus.md）：事件送到 topic exchange <c>fab.events</c>，
 /// routing key <c>eap.{area}.{equipmentId}</c>；每 5 秒發一筆心跳到 <c>fab.status</c>，routing key <c>eap.{equipmentId}</c>。
-/// 用 publisher confirm：broker 確認收下才從佇列移除。broker 斷線期間事件暫存在記憶體佇列（和 MQTT 相同，最多 1 萬筆、滿了丟最舊的），
+/// 用 publisher confirm：broker 確認收下才從佇列移除。broker 斷線期間事件暫存在記憶體佇列（最多 1 萬筆、滿了丟最舊的），
 /// 重連後依序補送；EAP 本身當掉時佇列裡的事件會遺失（ADR 的已知限制）。
 /// </summary>
 public sealed class AmqpEventSink : IEventSink
@@ -43,7 +43,7 @@ public sealed class AmqpEventSink : IEventSink
         RoutingKey = $"eap.{area}.{equipmentId}";
         StatusKey = $"eap.{equipmentId}";
         userId = Uri.UnescapeDataString(uri.UserInfo.Split(':')[0]);
-        // 自己處理重連（和 MQTT 一樣的退避），不用 client 的自動復原：斷線期間 publish 會丟例外，由下面的迴圈重試同一筆
+        // 自己處理重連，不用 client 的自動復原：斷線期間 publish 會丟例外，由下面的迴圈重試同一筆
         factory = new ConnectionFactory { Uri = uri, ClientProvidedName = $"eap-{equipmentId}", AutomaticRecoveryEnabled = false };
         worker = Task.Run(() => RunAsync(stopping.Token));
         heartbeat = Task.Run(() => HeartbeatAsync(stopping.Token));
@@ -230,7 +230,7 @@ public sealed class AmqpEventSink : IEventSink
     }
 }
 
-/// <summary>同時發布到多個去處（RabbitMQ 搬遷期間 MQTT 與 RabbitMQ 都發）。</summary>
+/// <summary>同時發布到多個去處。</summary>
 public sealed class CompositeEventSink(IReadOnlyList<IEventSink> sinks) : IEventSink
 {
     public IReadOnlyList<IEventSink> Sinks => sinks;

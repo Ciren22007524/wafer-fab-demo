@@ -21,7 +21,7 @@ public sealed class ApiTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         lots = database.Open();
-        app = MesApi.Create(lots, eap.Client(), $"http://127.0.0.1:{port}", Token);
+        app = MesApi.Create(lots, eap, $"http://127.0.0.1:{port}", Token);
         await app.StartAsync();
         http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token);

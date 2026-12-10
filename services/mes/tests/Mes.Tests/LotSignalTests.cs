@@ -79,15 +79,6 @@ public sealed class LotSignalTests : IDisposable
     }
 
     [Fact]
-    public void Sender_comes_from_the_transitional_mqtt_topic()
-    {
-        Assert.Equal("fdc", LotSignalIntake.SenderFromTopic("fab/mes/fdc/lot-signal"));
-        Assert.Null(LotSignalIntake.SenderFromTopic("fab/mes//lot-signal"));
-        Assert.Null(LotSignalIntake.SenderFromTopic("fab/etch/ETCH-DEMO-01/fdc"));
-        Assert.Null(LotSignalIntake.SenderFromTopic("fab/mes/fdc/lot-signal/x"));
-    }
-
-    [Fact]
     public void Sources_file_parses_and_rejects_bad_codes()
     {
         var sources = LotSignalSources.Parse("""{"fdc": ["FDC_OOC"], "Yield": ["YIELD_PATTERN", "YIELD_OTHER"]}""");

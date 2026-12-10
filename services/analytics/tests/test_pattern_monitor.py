@@ -1,14 +1,8 @@
-import json
-import socket
-import threading
-
 import numpy as np
-import paho.mqtt.client as mqtt
 import pytest
 
-from dev_broker import BackgroundBroker
 from pattern_monitor import HOLD_LOT, PatternMonitor, decode_map
-from yield_service import STATUS_TOPIC, YieldService, lot_signal_for, summarize, yield_topic
+from yield_service import lot_signal_for, summarize
 
 GOOD = [".11.", "1111", "1111", ".11."]
 RING = [".XX.", "X11X", "X11X", ".XX."]
@@ -107,74 +101,7 @@ def test_window_must_fit_min_hits():
         PatternMonitor(by_rows, window=2, min_hits=3)
 
 
-# ---------- 真實 MQTT broker ----------
 
-TIMEOUT = 10
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def test_topic_mapping():
-    assert yield_topic("fab/etch/ETCH-DEMO-01/events") == "fab/etch/ETCH-DEMO-01/yield"
-    assert yield_topic("fab/etch/ETCH-DEMO-01/fdc") is None
-
-
-def test_wafer_maps_over_mqtt_produce_yield_alarm(tmp_path):
-    port = free_port()
-    with BackgroundBroker(port):
-        log = tmp_path / "yield.jsonl"
-        monitor = PatternMonitor(by_rows, window=5, min_hits=3)
-        service = YieldService("127.0.0.1", port, monitor, log, client_id=f"yield-{port}", echo=lambda _: None)
-        service.start()
-        assert service.subscribed.wait(TIMEOUT)
-
-        received, arrived = [], threading.Condition()
-
-        def on_message(client, userdata, message):
-            with arrived:
-                received.append((message.topic, json.loads(message.payload)))
-                arrived.notify_all()
-
-        ready = threading.Event()
-        downstream = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"mes-{port}")
-        downstream.on_connect = lambda c, *_: (c.subscribe("fab/+/+/yield", qos=1), c.subscribe(STATUS_TOPIC, qos=1),
-                                                   c.subscribe("fab/mes/+/lot-signal", qos=1), ready.set())
-        downstream.on_message = on_message
-        downstream.connect("127.0.0.1", port)
-        downstream.loop_start()
-        assert ready.wait(TIMEOUT)
-
-        eap = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"eap-{port}")
-        eap.connect("127.0.0.1", port)
-        eap.loop_start()
-        for seq, bins in enumerate([RING, GOOD, RING, RING], start=1):
-            event = {"eventId": f"e{seq}", "epoch": "E", "seq": seq, "equipmentId": "ETCH-DEMO-01", "kind": "WAFER_MAP",
-                     "lotId": "LOT-0001", "waferId": f"LOT-0001-0{seq}", "location": "PM2", "waferMap": bins, "defectDies": 0}
-            eap.publish("fab/etch/ETCH-DEMO-01/events", json.dumps(event), qos=1).wait_for_publish(TIMEOUT)
-        eap.publish("fab/etch/ETCH-DEMO-01/events", b"not json", qos=1).wait_for_publish(TIMEOUT)
-
-        with arrived:
-            assert arrived.wait_for(lambda: any(t.endswith("/yield") for t, _ in received), TIMEOUT), received
-        alarms = [p for t, p in received if t == "fab/etch/ETCH-DEMO-01/yield"]
-        assert len(alarms) == 1 and alarms[0]["waferId"] == "LOT-0001-04" and alarms[0]["action"] == HOLD_LOT
-        assert any(t == STATUS_TOPIC and p["state"] == "ONLINE" for t, p in received)
-        # 沒有 RabbitMQ 時批次訊號走 MQTT（過渡用）
-        with arrived:
-            assert arrived.wait_for(lambda: any(t == "fab/mes/yield/lot-signal" for t, _ in received), TIMEOUT), received
-        [signal] = [p for t, p in received if t == "fab/mes/yield/lot-signal"]
-        assert (signal["signalId"], signal["source"], signal["action"], signal["reasonCode"], signal["lotId"]) == (
-            alarms[0]["yieldEventId"], "YIELD", "HOLD_LOT", "YIELD_PATTERN", "LOT-0001")
-
-        service.stop()
-        eap.loop_stop(); eap.disconnect()
-        downstream.loop_stop(); downstream.disconnect()
-        lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-        assert [r["kind"] for r in lines].count("WAFER_CLASSIFIED") == 4
-        assert [r["kind"] for r in lines].count("YIELD_ALARM") == 1
 
 
 def test_summary_and_lot_signal_for_mes():

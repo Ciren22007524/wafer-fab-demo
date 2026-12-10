@@ -7,10 +7,10 @@ FDC 或良率監控判斷異常時要求 hold，MES 記下 hold 並叫 EAP 暫�
 ```text
 機台 ──HSMS──▶ EAP ──events──▶ FDC ──批次訊號 (HOLD_LOT)──▶ MES
   ▲                                                          │
-  └─────────── S2F41 PAUSE／RESUME ◀── EAP HTTP 指令 ◀── outbox ──┘
+  └─────────── S2F41 PAUSE／RESUME ◀── EAP 指令 RPC ◀── outbox ──┘
 ```
 
-事件與批次訊號在有 RabbitMQ 時走 `fab.events`／`mes.lot-signals`（`--amqp`），沒有時走 MQTT；
+事件與批次訊號經 RabbitMQ 的 `fab.events`／`mes.lot-signals`（`--amqp`）；
 批次訊號的格式與來源對應表（`src/Mes.Api/lot-signal-sources.json`）見 [contracts/lot-signals.md](../../contracts/lot-signals.md)。
 
 API 與一致性規則見 [contracts/mes-api.md](../../contracts/mes-api.md)。所有批號、片號與數值都是展示資料。
@@ -30,7 +30,7 @@ API 與一致性規則見 [contracts/mes-api.md](../../contracts/mes-api.md)。�
   所以同一段異常只 hold 一次，而解除後再出現的異常會建立新的 hold（FDC 不知道 hold 何時被解除）。
   良率監控（`YIELD_PATTERN`）、R2R（`R2R_OOS`，蝕刻深度超規）用同樣的規則，和 FDC 的 hold 各自判斷。
 - **派工欄位**：批次有優先順序（1 急件～5）、交期、開始在這一站等待的時間，給派工服務排序；`POST /lots/{lotId}/priority` 可以升成急件（記履歷）。見 [派工 README](../dispatch/README.md)。
-- **R2R 參數**（啟動時給 `--r2r-url` 與 `R2R_SERVICE_TOKEN`）：track-in 前向 R2R 要每個 chamber 的蝕刻時間，
+- **R2R 參數**（啟動時給 `--r2r`）：track-in 前向 R2R 要每個 chamber 的蝕刻時間，
   連同批次登記給 EAP，履歷記 `R2R_SETTINGS`（建議值碰到上限時另有 `R2R_WARNING`）。R2R 連不上或逾時（5 秒）時照常開工、
   用配方的標稱值，履歷記 `R2R_UNAVAILABLE`：R2R 是改善良率的服務，停機不該擋生產。見 [R2R README](../r2r/README.md)。
 
@@ -38,27 +38,7 @@ API 與一致性規則見 [contracts/mes-api.md](../../contracts/mes-api.md)。�
 
 也可以用 `poetry run python scripts/fab.py --no-dashboard` 一次啟動全部服務（見 [dashboard README](../dashboard/README.md)）。
 
-需要 .NET 10 SDK 與 Python（FDC、開發用 broker）。在專案根目錄開五個終端機：
-
-```powershell
-poetry run python services/fdc/dev_broker.py
-```
-
-```powershell
-dotnet run --project services/eap/src/Equipment.Simulator -- --tick-ms 300
-```
-
-```powershell
-$env:EAP_SERVICE_TOKEN = "demo-token-at-least-32-characters-long"; dotnet run --project services/eap/src/Eap.Host -- --mqtt localhost:1883
-```
-
-```powershell
-poetry run python services/fdc/fdc_service.py --broker localhost:1883 --baseline 8
-```
-
-```powershell
-$env:MES_SERVICE_TOKEN = "mes-demo-token-at-least-32-characters"; $env:EAP_SERVICE_TOKEN = "demo-token-at-least-32-characters-long"; dotnet run --project services/mes/src/Mes.Api -- --mqtt localhost:1883 --db output/mes-demo.db
-```
+需要 .NET 10 SDK、Python 和 Docker，或使用已載入拓樸的外部 RabbitMQ。
 
 然後跑展示腳本（建立批次 → 放上 FOUP → track-in → 注入壓力故障 → hold／PAUSE → 太早解除 → 再次 hold／PAUSE
 → 修好、解除 → 第二站 → 完成），最後印出履歷：
@@ -114,4 +94,4 @@ cd services/mes; dotnet test
 - HTTP（真的 Kestrel）：token、建立、track-in 成功／EAP 拒絕／EAP 連不上、hold／release、錯誤 JSON。
 - 派工欄位：優先順序與交期的驗證與冪等、等待起點在下一站重設、改優先順序記履歷、舊資料庫補欄位、API。
 - R2R：track-in 帶參數並記履歷、R2R 停機照常開工、不受控的站點不帶參數、`HOLD_LOT` → `R2R_OOS` hold。
-- MQTT（內嵌 broker）：主題路由（events、fdc、yield、r2r）、壞訊息略過、MES 停機期間的 hold 在重連後補收。
+- RabbitMQ（測試 broker）：機台事件與批次訊號路由、壞訊息略過、MES 停機期間的 hold 在重連後補收。

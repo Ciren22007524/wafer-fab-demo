@@ -5,7 +5,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
-    <PackageReference Include="MQTTnet.Server" />
     <PackageReference Include="RabbitMQ.Client" />
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>

@@ -1,11 +1,10 @@
-"""儀表板的即時資料：訂閱 fab/#，把 EAP、FDC、良率、R2R 事件整理成畫面要用的樣子。
+"""儀表板的即時資料：訂閱 RabbitMQ，把 EAP、FDC、良率、R2R 事件整理成畫面要用的樣子。
 
 只看、不判斷：管制界限來自 FDC 事件裡的 limits，缺陷形狀來自良率監控的分類紀錄（JSONL），
 R2R 的「沒有 R2R 時」估計值與建議的蝕刻時間來自 R2R 事件，
 儀表板自己不重算，畫面和真正做判斷的服務才不會不一致。
 
-資料來源二選一：MQTT（FabSubscriber，訂閱 fab/#），或 RabbitMQ（AmqpSubscriber，設了 FAB_AMQP_URL 時；
-只看用的 exclusive queue 綁 fab.events 與 fab.status，見 docs/adr/0001-rabbitmq-message-bus.md）。
+RabbitMQ exclusive queue 訂閱 fab.events 與 fab.status。
 """
 import json
 import sys
@@ -14,17 +13,9 @@ import time
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 
-import paho.mqtt.client as mqtt
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 import fabbus  # noqa: E402
 
-SERVICE_TOPICS = {
-    "fab/fdc/status": "fdc",
-    "fab/yield/status": "yield",
-    "fab/r2r/status": "r2r",
-    "fab/dispatch/status": "dispatch",
-}
 FEED_KINDS = {
     "PROCESS_STARTED", "PROCESS_COMPLETED", "PROCESS_STATE", "ALARM_SET", "ALARM_CLEAR", "CONNECTION",
     "RMS_CHECK", "CARRIER_CHECK",
@@ -53,11 +44,11 @@ def _describe(event):
 
 
 class FabState:
-    """執行緒安全：MQTT 的背景執行緒呼叫 apply()，畫面用 snapshot() 讀一份複本。"""
+    """執行緒安全：RabbitMQ 的背景執行緒呼叫 apply_amqp()，畫面用 snapshot() 讀一份複本。"""
 
-    def __init__(self, points=300, alarms=200, maps=48, feed=200, stale=None):
+    def __init__(self, points=300, alarms=200, maps=48, feed=200, stale=15.0):
         self._lock = threading.Lock()
-        self.stale = stale  # RabbitMQ 心跳：超過幾秒沒收到就當作離線（MQTT 用 retained + Last Will，不需要）
+        self.stale = stale
         self._seen = OrderedDict()
         self._points = points
         self.status = {}
@@ -78,22 +69,6 @@ class FabState:
 
     # ---------- 收訊 ----------
 
-    def apply(self, topic, payload):
-        try:
-            event = json.loads(payload)
-        except (ValueError, UnicodeDecodeError):
-            return
-        if not isinstance(event, dict):
-            return
-        with self._lock:
-            if topic.endswith("/status"):
-                self._status(topic, event)
-            else:
-                self._event(topic.rsplit("/", 1)[-1], event)
-
-    # RabbitMQ routing key 第一段（發布者）對應 MQTT topic 最後一段
-    SOURCES = {"eap": "events", "fdc": "fdc", "yield": "yield", "r2r": "r2r", "dispatch": "dispatch"}
-
     def apply_amqp(self, exchange, routing_key, event):
         """RabbitMQ 收到的一筆：fab.events 的 `{source}.{area}.{equipmentId}`，或 fab.status 的心跳（`fdc`、`eap.{equipmentId}`）。"""
         if not isinstance(event, dict):
@@ -103,12 +78,11 @@ class FabState:
                 source = routing_key.split(".", 1)[0]
                 self._set_status(source, event)
                 return
-            key = fabbus.parse_event_key(routing_key)
-            if key and key[0] in self.SOURCES:
-                self._event(self.SOURCES[key[0]], event)
+            if exchange == fabbus.EVENTS and (key := fabbus.parse_event_key(routing_key)):
+                self._event(key[0], event)
 
     def _event(self, kind, event):
-        if kind == "events":
+        if kind == "eap":
             self._eap(event)
         elif kind == "fdc":
             self._fdc(event)
@@ -120,7 +94,7 @@ class FabState:
             self._dispatch(event)
 
     def _first_time(self, event_id):
-        """重送（QoS 1、重連補收）的事件只算一次；沒有 ID 的照收。"""
+        """重送的事件只算一次；沒有 ID 的照收。"""
         if not event_id:
             return True
         if event_id in self._seen:
@@ -129,9 +103,6 @@ class FabState:
         if len(self._seen) > 5000:
             self._seen.popitem(last=False)
         return True
-
-    def _status(self, topic, event):
-        self._set_status(SERVICE_TOPICS.get(topic) or ("eap" if topic.count("/") == 3 else topic), event)
 
     def _set_status(self, name, event):
         self.status[name] = {"state": event.get("state"), "at": event.get("at"), "seen": time.monotonic()}
@@ -336,37 +307,8 @@ class JsonlTail:
         return records
 
 
-class FabSubscriber:
-    """MQTT 訂閱：固定 client id、clean_session=False，儀表板重新整理或短暫斷線不會漏事件。"""
-
-    def __init__(self, state, host="127.0.0.1", port=1883, client_id="fab-dashboard"):
-        self.state = state
-        self.connected = False
-        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=False)
-        self.client.on_connect = self._on_connect
-        self.client.on_disconnect = self._on_disconnect
-        self.client.on_message = lambda c, u, message: state.apply(message.topic, message.payload)
-        self.client.reconnect_delay_set(1, 10)
-        self.client.connect_async(host, port)
-        self.client.loop_start()
-
-    def _on_connect(self, client, userdata, flags, reason_code, properties):
-        self.connected = not reason_code.is_failure
-        client.subscribe("fab/#", qos=1)
-
-    def _on_disconnect(self, *args):
-        self.connected = False
-
-    def stop(self):
-        self.client.loop_stop()
-        self.client.disconnect()
-
-
 class AmqpSubscriber:
-    """RabbitMQ 版的 FabSubscriber：只看用的 exclusive queue（斷線就刪，重連時重建）綁 fab.events # 與 fab.status #。
-
-    和 MQTT 的 clean_session=False 不同，儀表板沒開著的時候不累積事件；重新整理頁面不會重連（Streamlit cache_resource），
-    broker 斷線期間的事件會漏掉，畫面本來就只顯示最近的資料。"""
+    """為即時畫面訂閱事件與心跳，重連時重新建立 exclusive queue。"""
 
     def __init__(self, state, url, name="dashboard"):
         self.state = state

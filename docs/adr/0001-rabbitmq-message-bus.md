@@ -1,6 +1,6 @@
 # ADR 0001：服務之間的訊息改用 RabbitMQ
 
-- 狀態：**已採用，實作中**：階段 1–4 完成，階段 5 待實作（見[第 7 節](#7-分階段實作)）
+- 狀態：**已採用並完成**：階段 1–5 完成（見[第 7 節](#7-分階段實作)）
 - 日期：2026-12-10
 - 取代：目前的 MQTT（Mosquitto／開發用 amqtt）與服務之間的 HTTP 指令
 
@@ -265,10 +265,9 @@ RPC 回覆經預設 exchange，所以 eap、r2r、mes 另外有 `amq.default` �
 | 2. ① 事件 ✅ | EAP 改發 `fab.events`；FDC、良率、R2R、MES、儀表板改收 queue；心跳取代 retained 狀態 | EAP 這一階段**同時**發 MQTT 與 RabbitMQ，消費者可以一個一個搬 |
 | 3. ② 批次訊號 ✅ | MES 收 `mes.lot-signals`（通用格式＋來源對應表）；FDC、良率、R2R 改送批次訊號；摘要移到各服務 | 移除 MES 的 `fdc`／`yield`／`r2r` topic 處理 |
 | 4. ③ 指令（已完成） | MES → EAP、MES → R2R、派工 → MES／R2R 改 RPC | 服務間優先走 RPC，HTTP 過渡路徑留到階段 5 |
-| 5. 收尾 | 移除 MQTT 與 amqtt、paho-mqtt、MQTTnet；更新 README、architecture.md、全部契約 | – |
+| 5. 收尾 ✅ | 移除 MQTT 與 amqtt、paho-mqtt、MQTTnet；更新 README、architecture.md、全部契約 | – |
 
-驗證：這個雲端工作環境沒有 .NET SDK（下載網址被網路設定擋住），C# 的部分在本機跑 `dotnet test`
-（`[AmqpFact]` 的測試要先啟動 RabbitMQ，沒有 broker 時自動略過）。
+Python 與 .NET 的整合測試在 CI 使用 RabbitMQ。測試會載入 repository 的拓樸。
 
 ### 階段 2 的實際做法
 
@@ -306,3 +305,12 @@ RPC 回覆經預設 exchange，所以 eap、r2r、mes 另外有 `amq.default` �
   `--rabbitmq off` 仍可跑 HTTP／MQTT；給人操作的 HTTP API 也保留。
 - **驗證**：Python 與 .NET 的 CI 都啟動 RabbitMQ 跑整合測試。本機可用 `scripts/rpc.py` 驗證指令（見
   [RabbitMQ README](../../infra/rabbitmq/README.md)）。
+
+
+### 階段 5 的實際做法
+
+- RabbitMQ 是模擬廠的事件、批次訊號與服務間指令匯流排。MQTT 和服務間 HTTP 過渡路徑已移除。
+- MES 與派工使用 RabbitMQ RPC 互相呼叫，也透過 RPC 呼叫 EAP 或 R2R。給儀表板與操作者的 HTTP API 持續提供。
+  模擬機台的控制 API 仍代替 AMHS 裝卸 FOUP 與清潔。
+- 啟動器可使用已就緒的 RabbitMQ，或以 Docker 建立 broker。儀表板使用 RabbitMQ 心跳顯示服務健康。
+- 整廠驗收覆蓋 FDC hold、PAUSE、解除與 RESUME，以及雙機台的 PM 改派與 APS 決策紀錄。

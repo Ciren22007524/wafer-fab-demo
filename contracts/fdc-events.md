@@ -1,20 +1,16 @@
-# FDC 事件契約（MQTT）
+# FDC 事件契約（RabbitMQ）
 
 FDC 訂閱 EAP 的機台事件（[eap-events.md](eap-events.md)），用 SPC 管制圖判斷 chamber 量測值，
-異常時發布 FDC 事件。下游（MES、良率分析）只依這份契約訂閱。所有機台、批號、片號與數值都是展示資料。
+異常時發布 FDC 事件。儀表板依這份契約顯示 FDC 判斷。所有機台、批號、片號與數值都是展示資料。
 
-## Topic
+## RabbitMQ
 
-| Topic | QoS | retained | 內容 |
-| --- | --- | --- | --- |
-| `fab/{area}/{equipmentId}/fdc` | 1 | 否 | FDC 事件，一則訊息一筆 JSON |
-| `fab/fdc/status` | 1 | 是 | `{"state":"ONLINE"｜"OFFLINE","service":"fdc","at":"…"}`，異常斷線時由 Last Will 代發 `OFFLINE` |
+| Exchange | Routing key | 內容 |
+| --- | --- | --- |
+| `fab.events` | `fdc.{area}.{equipmentId}` | 一則訊息一筆 JSON 事件 |
+| `fab.status` | `fdc` | `ONLINE` 心跳與正常結束時的 `OFFLINE` |
 
-`{area}`、`{equipmentId}` 和來源事件的 topic 相同，例如 `fab/etch/ETCH-DEMO-01/events` 的判斷結果發布到
-`fab/etch/ETCH-DEMO-01/fdc`。訂閱全廠的 FDC 結果用 `fab/+/+/fdc`。
-
-> MES 不訂閱這個 topic：要 hold 或記履歷時服務另外送一筆[批次訊號](lot-signals.md)（RabbitMQ 搬遷階段 3）。
-> 有 RabbitMQ 時事件也發到 `fab.events`（routing key `fdc.{area}.{equipmentId}`）。
+FDC 從 `fdc.eap-events` 收機台事件；MES 透過[批次訊號](lot-signals.md)接收 hold 要求與履歷紀錄。
 
 ## 事件格式
 
@@ -77,5 +73,5 @@ FDC 訂閱 EAP 的機台事件（[eap-events.md](eap-events.md)），用 SPC 管
 
 ## 收訊
 
-- 訂閱 `fab/+/+/events`，固定 client id、`clean_session=False`：FDC 停機期間 broker 會保留 QoS 1 事件，重連後補收。
+- 從 quorum queue `fdc.eap-events` 接收 EAP 事件，處理後確認。服務停機期間由 broker 保留未確認的事件。
 - 依 [eap-events.md](eap-events.md) 的建議丟掉重複的 `eventId` 與同一個 epoch 內倒退的 `seq`。

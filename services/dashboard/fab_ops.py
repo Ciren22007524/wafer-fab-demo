@@ -72,18 +72,18 @@ class FabClient:
             return None
 
     def health(self):
-        """HTTP 服務的狀態；FDC、良率監控沒有 HTTP，看 MQTT 上的上線狀態。"""
+        """HTTP 服務的狀態；FDC、良率監控沒有 HTTP，看 RabbitMQ 心跳 上的上線狀態。"""
         equipment = self.probe(f"{self.equipment}/state")
         eap = self.probe(f"{self.eap}/health")
         mes = self.probe(f"{self.mes}/health")
         r2r = self.probe(f"{self.r2r}/health")
         dispatch = self.probe(f"{self.dispatch}/health")
         return {
-            "dispatch": bool(dispatch and dispatch.get("mqtt")),
+            "dispatch": bool(dispatch and dispatch.get("amqp")),
             "equipment": equipment is not None,
             "eap": bool(eap and eap.get("online")),
             "mes": mes is not None,
-            "r2r": bool(r2r and r2r.get("mqtt")),
+            "r2r": bool(r2r and r2r.get("amqp")),
         }
 
     # ---------- 查詢 ----------

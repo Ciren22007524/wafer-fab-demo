@@ -36,7 +36,7 @@ public sealed partial class LotService
     public const string YieldHoldReason = "YIELD_PATTERN";
     /// <summary>R2R：量測值（蝕刻深度）超出規格。</summary>
     public const string R2rHoldReason = "R2R_OOS";
-    /// <summary>已處理的 MQTT 訊息 ID 保留天數，超過就清掉（重送不會隔這麼久）。</summary>
+    /// <summary>已處理的 RabbitMQ 訊息 ID 保留天數，超過就清掉（重送不會隔這麼久）。</summary>
     public static readonly TimeSpan ProcessedRetention = TimeSpan.FromDays(7);
 
     private readonly string connectionString;
@@ -390,7 +390,7 @@ public sealed partial class LotService
 
     /// <summary>
     /// 套用 EAP 事件（contracts/eap-events.md）：PROCESS_STARTED → track-in，PROCESS_COMPLETED → track-out。
-    /// 以 eventId 去重（和狀態變更同一個交易），MQTT 重送不會重複過站。回傳 true 表示有改變。
+    /// 以 eventId 去重（和狀態變更同一個交易），RabbitMQ 重送不會重複過站。回傳 true 表示有改變。
     /// </summary>
     public bool ApplyEapEvent(string eventId, string kind, string? lotId, string? equipmentId = null, string? ppid = null)
     {

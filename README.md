@@ -24,18 +24,18 @@ wafer-fab-demo 把它延伸到晶圓廠，加上 SEMI E87／E90／E40／E94、�
 
 ## 技術棧
 
-和機台通訊用 C#，資料分析用 Python，兩邊只透過 MQTT 上的 JSON 事件溝通（契約放在 `contracts/`）。
+和機台通訊用 C#，資料分析用 Python，服務間透過 RabbitMQ 傳遞 JSON 事件、批次訊號與 RPC（契約放在 `contracts/`）。
 
 | 模組 | 語言／框架 | 主要套件 |
 | --- | --- | --- |
-| EAP、模擬機台 | C# / .NET 10 | Secs4Net（SECS/HSMS）、MQTTnet、xUnit |
+| EAP、模擬機台 | C# / .NET 10 | Secs4Net（SECS/HSMS）、RabbitMQ.Client、xUnit |
 | MES | C# / ASP.NET Core | SQLite |
 | 缺陷檢查 | Python 3.12 | PyTorch、scikit-learn、pandas |
-| FDC | Python 3.12 | scikit-learn、paho-mqtt、pytest（測試用 amqtt broker） |
-| 良率分析 | Python 3.12 | pandas、SciPy、PyTorch、paho-mqtt |
-| R2R、派工 | Python 3.12 | paho-mqtt、標準函式庫 HTTP 伺服器 |
+| FDC | Python 3.12 | scikit-learn、pika、pytest |
+| 良率分析 | Python 3.12 | pandas、SciPy、PyTorch、pika |
+| R2R、派工 | Python 3.12 | pika、標準函式庫 HTTP 伺服器 |
 | 檢視畫面、儀表板 | Python 3.12 | Streamlit、Altair |
-| 訊息 | MQTT（Mosquitto） | |
+| 訊息 | RabbitMQ | |
 | CI | GitHub Actions | .NET 測試（EAP、MES）、Python 測試 |
 
 分工原則：EAP 只負責通訊與翻譯（HSMS 連線、E87／E90／E40／E94 狀態機、S12 晶圓圖轉 JSON），
@@ -89,7 +89,7 @@ poetry install
 poetry run python scripts/fab.py --fresh
 ```
 
-依序建置並啟動 broker、模擬機台、EAP、FDC、良率監控、R2R、MES、派工、儀表板，每個就緒才啟動下一個（約 15 秒）。
+需要 Docker 或已載入[拓樸](infra/rabbitmq/README.md)的 RabbitMQ。依序建置並啟動 broker、模擬機台、EAP、FDC、良率監控、R2R、MES、派工、儀表板，每個就緒才啟動下一個（約 15 秒）。
 打開 <http://127.0.0.1:8501>，在左邊開工、注入故障（`drift` 給 FDC 抓、`focus-ring` 只有良率監控抓得到、`etch-rate` 只有 R2R 抓得到）、
 在畫面上解除 hold、做 PM 清潔，或打開自動派工投入一批批次。Ctrl+C 全部停止。細節見 [dashboard README](services/dashboard/README.md)。
 
@@ -178,7 +178,7 @@ poetry run python services/fdc/lam_etch.py
 | `data/` | 公開資料集（不放進 git） |
 | `output/` | 程式產生的圖片、訓練資料、模型（不放進 git） |
 | `services/` | 各模組 |
-| `contracts/` | 服務之間的 MQTT／HTTP 契約 |
+| `contracts/` | 服務之間的 RabbitMQ／HTTP 契約 |
 | `docs/` | [架構與新增服務指南](docs/architecture.md) |
 | `infra/` | [RabbitMQ](infra/rabbitmq/README.md) 拓樸與帳號（搬遷中，見 [ADR 0001](docs/adr/0001-rabbitmq-message-bus.md)） |
 

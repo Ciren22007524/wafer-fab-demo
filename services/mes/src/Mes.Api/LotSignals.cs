@@ -106,18 +106,11 @@ public sealed partial class LotSignalSources
 
 /// <summary>
 /// 套用批次訊號：檢查寄件者、來源與原因碼，再交給 <see cref="LotService.ApplyHoldSignal"/>（以 signalId 去重）。
-/// 寄件者在 RabbitMQ 是 broker 驗證過的 AMQP <c>user_id</c>；沒有 RabbitMQ 時（過渡用的 MQTT topic <see cref="MqttTopic"/>）是 topic 第三段，沒有驗證。
+/// 寄件者是 broker 驗證過的 AMQP <c>user_id</c>。
 /// 格式錯誤、寄件者不符、不在對應表、找不到批次：記錄後回傳 false（重送也一樣是錯的）；資料庫錯誤照常丟例外，由收訊端重送。
 /// </summary>
 public sealed class LotSignalIntake(LotService lots, LotSignalSources sources, Action<string, Dictionary<string, object?>> log)
 {
-    /// <summary>過渡用（ADR 0001 階段 5 移除）：<c>fab/mes/{寄件者}/lot-signal</c>。</summary>
-    public const string MqttTopic = "fab/mes/+/lot-signal";
-
-    /// <summary><c>fab/mes/{寄件者}/lot-signal</c> → 寄件者；其他 topic 回傳 null。</summary>
-    public static string? SenderFromTopic(string topic) =>
-        topic.Split('/') is ["fab", "mes", { Length: > 0 } sender, "lot-signal"] ? sender : null;
-
     public bool Apply(string? sender, string payload)
     {
         var (signal, error) = LotSignal.Parse(payload);

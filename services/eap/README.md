@@ -1,7 +1,7 @@
 # EAP 與模擬蝕刻機（C# / .NET 10）
 
 機台自動化程式（EAP）：用 SECS/GEM（HSMS）和一台模擬蝕刻機通訊，處理載具、晶圓、工作與晶圓圖，
-把機台事件轉成 JSON 經 MQTT 送給下游。所有機台、批號、片號與數值都是展示資料。
+把機台事件轉成 JSON 經 RabbitMQ 送給下游。所有機台、批號、片號與數值都是展示資料。
 
 事件格式見 [contracts/eap-events.md](../../contracts/eap-events.md)。
 這份程式碼延伸自 [array-line-demo](https://github.com/Ciren22007524/array-line-demo) 的 TFT 產線版本，改成晶圓廠的蝕刻機。
@@ -105,8 +105,7 @@ curl -X POST localhost:8085/commands/start -H "Authorization: Bearer demo-token-
 ```
 
 只想看事件持續流動時，模擬機台加 `--auto-run`：EAP 完成事件設定、load port 沒有 FOUP 時，
-機台自己每次開一批 25 片（不經過 E87／E40／E94）。加 `--mqtt localhost:1883` 讓 EAP 發布到 MQTT
-（MQTT 3.1.1，Mosquitto 或 `services/fdc/dev_broker.py` 都可以）。
+機台自己每次開一批 25 片（不經過 E87／E40／E94）。加 `--amqp amqp://eap:eap-demo-password@127.0.0.1:5672/%2Ffab` 讓 EAP 發布到已載入[拓樸](../../infra/rabbitmq/README.md)的 RabbitMQ。
 
 跑完後在專案根目錄用 CNN 分類取回的晶圓圖：
 
@@ -127,4 +126,4 @@ poetry run python services/defect-inspection/classify_eap_maps.py
 - Stream 12：對位設定、bin 資料、不認得的片號、缺陷形狀。
 - 配方參數與量測：S16F11 參數檢查、METROLOGY 帶調整後或標稱的蝕刻時間、老化與 PM 清潔。
 - 整合（真實 HSMS socket 與 HTTP）：載具自動驗證、RMS、開工到完工的事件順序、斷線 spool 補送、晶圓圖存檔。
-- MQTT（內嵌 broker）：topic、序號不倒退、Last Will。
+- RabbitMQ（測試 broker）：HSMS 到 AMQP 的事件順序、心跳與正常下線。
