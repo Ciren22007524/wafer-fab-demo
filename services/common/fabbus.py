@@ -17,7 +17,9 @@ pika 的連線不是執行緒安全的，所以 `Publisher`、`Consumer`、`RpcS
 連線位址用 AMQP URL，例如 `amqp://fdc:fdc-demo-password@127.0.0.1:5672/%2Ffab`（vhost `/fab` 要寫成 `%2Ffab`）。
 """
 import json
+import math
 import queue
+import re
 import threading
 import time
 import uuid
@@ -508,6 +510,11 @@ class ServiceBus:
         return self.publisher.publish(EVENTS, f"{self.service}.{area}.{equipment_id}", body,
                                       message_id=message_id, kind=kind, wait=False)
 
+    def send_lot_signal(self, signal):
+        """批次訊號送到 mes.requests，routing key `lot-signal.{service}`（broker 只讓這個帳號用自己的 key）。"""
+        return self.publisher.publish(LOT_SIGNALS, f"lot-signal.{self.service}", signal,
+                                      message_id=signal["signalId"], kind=signal["kind"], wait=False)
+
     @property
     def connected(self):
         return self.publisher.connected.is_set() and (self.consumer is None or self.consumer.ready.is_set())
@@ -523,6 +530,65 @@ class ServiceBus:
             self.consumer.stop()
         self.heartbeat.stop()
         self.publisher.close()
+
+
+# ───────────────────────────── ② 批次訊號 ─────────────────────────────
+
+LOT_SIGNAL_ACTIONS = ("HOLD_LOT", "RECORD")
+REASON_CODE = re.compile(r"^[A-Z][A-Z0-9_]{2,31}$")
+MAX_SUMMARY = 500
+# 沒有 RabbitMQ 時（一鍵啟動 --rabbitmq off）改走 MQTT 的同一個格式；寄件者就是 topic 第三段，沒有驗證，階段 5 移除
+LOT_SIGNAL_MQTT_TOPIC = "fab/mes/{source}/lot-signal"
+
+
+def lot_signal(source, *, kind, action, reason_code, lot_id, equipment_id, summary, wafer_id=None, chamber=None,
+               source_event_id=None, at=None):
+    """組一筆送給 MES 的批次訊號（格式見 contracts/lot-signals.md）。
+
+    signalId 用來源事件的 ID（例如 fdcEventId）：MES 的 hold 與履歷 refId 指回 fab.events 上的那一筆，重送也是同一個 ID。
+    """
+    if action not in LOT_SIGNAL_ACTIONS:
+        raise ValueError(f"action must be one of {LOT_SIGNAL_ACTIONS}: {action!r}")
+    if not REASON_CODE.match(reason_code):
+        raise ValueError(f"bad reason code {reason_code!r}")
+    if not lot_id:
+        raise ValueError("lot_id is required")
+    signal = {
+        "signalId": source_event_id or str(uuid.uuid4()),
+        "source": source,
+        "kind": kind,
+        "action": action,
+        "reasonCode": reason_code,
+        "lotId": lot_id,
+        "waferId": wafer_id,
+        "equipmentId": equipment_id,
+        "chamber": chamber,
+        "summary": summary[:MAX_SUMMARY],
+        "sourceEventId": source_event_id,
+        "at": at or utc_now(),
+    }
+    return {key: value for key, value in signal.items() if value is not None}
+
+
+def send_lot_signal(signal, *, bus=None, mqtt_client=None):
+    """有 RabbitMQ 就送到 mes.requests（routing key lot-signal.{來源}），沒有就送 MQTT（過渡用）。"""
+    if bus is not None:
+        return bus.send_lot_signal(signal)
+    if mqtt_client is not None:
+        topic = LOT_SIGNAL_MQTT_TOPIC.format(source=signal["source"].lower())
+        return mqtt_client.publish(topic, json.dumps(signal, ensure_ascii=False), qos=1)
+    return None
+
+
+def number(value, digits=None):
+    """摘要裡的數字：整數不帶小數點（45 而不是 45.0）；digits 給了就最多幾位小數、去掉尾端的 0。"""
+    value = float(value)
+    if digits is not None:
+        text = f"{value:.{digits}f}".rstrip("0").rstrip(".")
+        return "0" if text in ("-0", "") else text
+    if value.is_integer() and math.isfinite(value) and abs(value) < 1e15:
+        return str(int(value))
+    return repr(value)
 
 
 class StatusBoard:

@@ -80,23 +80,19 @@ public sealed class R2rTests : IAsyncLifetime
     }
 
     [Fact]
-    public void R2r_alarm_places_an_out_of_spec_hold_and_warnings_only_go_to_history()
+    public void R2r_alarm_signal_places_an_out_of_spec_hold_and_warnings_only_go_to_history()
     {
+        // 哪些 R2R 事件要通知 MES、摘要怎麼寫由 R2R 服務決定（services/r2r/r2r_service.py 的 lot_signal_for）
         var intake = new EventIntake(lots, "127.0.0.1", 1883, (_, _) => { });
         intake.Apply("fab/etch/ETCH-DEMO-01/events",
             JsonSerializer.Serialize(new { eventId = "e1", kind = "PROCESS_STARTED", equipmentId = "ETCH-DEMO-01", lotId = "LOT-0001" }));
-        string R2r(string id, string kind, string? action) => JsonSerializer.Serialize(new
-        {
-            r2rEventId = id, kind, equipmentId = "ETCH-DEMO-01", chamber = "PM1", ppid = "ET-DEMO-A", lotId = "LOT-0001",
-            waferId = "LOT-0001-03", parameter = "etchDepth", value = 463.2, unit = "nm", etchTimeS = 50.0,
-            spec = new { lsl = 480.0, target = 500.0, usl = 520.0 }, action,
-        });
-        Assert.False(intake.Apply("fab/etch/ETCH-DEMO-01/r2r", R2r("u1", "R2R_UPDATE", null)));
-        Assert.True(intake.Apply("fab/etch/ETCH-DEMO-01/r2r", R2r("a1", "R2R_ALARM", "HOLD_LOT")));
-        Assert.False(intake.Apply("fab/etch/ETCH-DEMO-01/r2r", R2r("a1", "R2R_ALARM", "HOLD_LOT"))); // 重送
+        var signals = new LotSignalIntake(lots, Signals.Sources, (_, _) => { });
+        const string summary = "PM1 etchDepth 463.2 nm spec 480–520 etchTimeS 50";
+        Assert.True(signals.Apply("r2r", Signals.Json("a1", "R2R", LotService.R2rHoldReason, kind: "R2R_ALARM", waferId: "LOT-0001-03", summary: summary)));
+        Assert.False(signals.Apply("r2r", Signals.Json("a1", "R2R", LotService.R2rHoldReason, kind: "R2R_ALARM"))); // 重送
         var hold = Assert.Single(lots.Holds("LOT-0001"));
-        Assert.Equal((LotService.R2rHoldReason, "R2R", "PM1 etchDepth 463.2 nm spec 480–520 etchTimeS 50"), (hold.ReasonCode, hold.Source, hold.Comment));
-        Assert.True(intake.Apply("fab/etch/ETCH-DEMO-01/r2r", R2r("w1", "R2R_WARNING", null)));
+        Assert.Equal((LotService.R2rHoldReason, "R2R", summary), (hold.ReasonCode, hold.Source, hold.Comment));
+        Assert.True(signals.Apply("r2r", Signals.Json("w1", "R2R", LotService.R2rHoldReason, action: "RECORD", kind: "R2R_WARNING")));
         Assert.Single(lots.Holds("LOT-0001"));
         Assert.Contains(lots.History("LOT-0001"), h => h.Action == "R2R_WARNING");
     }

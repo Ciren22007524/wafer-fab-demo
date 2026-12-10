@@ -14,6 +14,9 @@
 `{area}`、`{equipmentId}` 和來源事件的 topic 相同，例如 `fab/etch/ETCH-DEMO-01/events` 的判斷結果發布到
 `fab/etch/ETCH-DEMO-01/yield`。訂閱全廠的良率事件用 `fab/+/+/yield`。
 
+> MES 不訂閱這個 topic：要 hold 或記履歷時服務另外送一筆[批次訊號](lot-signals.md)（RabbitMQ 搬遷階段 3）。
+> 有 RabbitMQ 時事件也發到 `fab.events`（routing key `yield.{area}.{equipmentId}`）。
+
 ## 事件格式
 
 ```json

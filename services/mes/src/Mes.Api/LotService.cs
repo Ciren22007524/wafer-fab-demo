@@ -11,8 +11,8 @@ public sealed record CreateLotRequest(string? LotId, string? CarrierId, string[]
 public sealed record PriorityRequest(int? Priority, string? DueAt, string? ChangedBy, string? Comment);
 
 /// <summary>
-/// 下游服務要求 hold 的事件中 MES 用得到的欄位：FDC（contracts/fdc-events.md）與良率監控（contracts/yield-events.md）。
-/// Source 記在履歷與 hold 上（FDC／YIELD），ReasonCode 是 hold 原因；MessageId 是 fdcEventId／yieldEventId，用來去重。
+/// 批次訊號（contracts/lot-signals.md，<see cref="LotSignalIntake"/> 檢查過）中 MES 用得到的欄位。
+/// Source 記在履歷與 hold 上（例如 FDC），ReasonCode 是 hold 原因；MessageId 是 signalId（等於來源事件的 ID），用來去重，也是 hold 的 refId。
 /// </summary>
 public sealed record HoldSignal(
     string Source, string ReasonCode, string MessageId, string Kind, string? Action, string? LotId, string? WaferId,

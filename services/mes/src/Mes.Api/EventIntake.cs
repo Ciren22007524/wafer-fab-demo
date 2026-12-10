@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using MQTTnet;
 using MQTTnet.Protocol;
@@ -6,20 +5,17 @@ using MQTTnet.Protocol;
 namespace Mes.Api;
 
 /// <summary>
-/// 從 MQTT 收 EAP 事件（fab/+/+/events）、FDC 事件（fab/+/+/fdc）與良率監控事件（fab/+/+/yield）與 R2R 事件（fab/+/+/r2r），交給 <see cref="LotService"/>。
+/// 從 MQTT 收 EAP 事件（fab/+/+/events）交給 <see cref="LotService"/>；給了 <paramref name="signals"/> 時也收過渡用的批次訊號
+/// （<see cref="LotSignalIntake.MqttTopic"/>）。只在沒有 RabbitMQ 時使用（一鍵啟動 --rabbitmq off）；
+/// 有 RabbitMQ 時 EAP 事件與批次訊號都從 RabbitMQ 收（<see cref="AmqpConsumer"/>，ADR 0001 階段 2、3），階段 5 移除 MQTT。
 /// 固定的 client id、clean session = false、QoS 1：MES 停機期間 broker 替它保留事件，重連後補收。
 /// 處理成功才回 PUBACK；處理失敗（例如資料庫錯誤）不回，主動斷線，重連後 broker 會重送。
-/// 重送不會重複套用：LotService 以 eventId／fdcEventId／yieldEventId／r2rEventId 去重。
-/// RabbitMQ 搬遷期間（ADR 0001 階段 2）EAP 事件改由 <see cref="AmqpEventIntake"/> 收時，<paramref name="subscribeEapEvents"/> 設 false，
-/// MQTT 只收 FDC、良率、R2R 的事件。
+/// 重送不會重複套用：LotService 以 eventId／signalId 去重。
 /// </summary>
 public sealed class EventIntake(LotService lots, string host, int port, Action<string, Dictionary<string, object?>> log, string clientId = "mes",
-    bool subscribeEapEvents = true)
+    LotSignalIntake? signals = null)
 {
     public const string EventsTopic = "fab/+/+/events";
-    public const string FdcTopic = "fab/+/+/fdc";
-    public const string YieldTopic = "fab/+/+/yield";
-    public const string R2rTopic = "fab/+/+/r2r";
     private readonly IMqttClient client = new MqttClientFactory().CreateMqttClient();
 
     public bool Connected => client.IsConnected;
@@ -42,14 +38,9 @@ public sealed class EventIntake(LotService lots, string host, int port, Action<s
                     var result = await client.ConnectAsync(options, cancellation);
                     // 沿用 broker 上的 session 時訂閱還在；重新訂閱也無害。
                     var subscription = new MqttClientSubscribeOptionsBuilder()
-                        .WithTopicFilter(FdcTopic, MqttQualityOfServiceLevel.AtLeastOnce)
-                        .WithTopicFilter(YieldTopic, MqttQualityOfServiceLevel.AtLeastOnce)
-                        .WithTopicFilter(R2rTopic, MqttQualityOfServiceLevel.AtLeastOnce);
-                    if (subscribeEapEvents)
-                        subscription = subscription.WithTopicFilter(EventsTopic, MqttQualityOfServiceLevel.AtLeastOnce);
-                    else if (result.IsSessionPresent)
-                        // 之前的 session（EAP 事件還走 MQTT 時）留著的訂閱要取消，不然兩邊都會收到
-                        await client.UnsubscribeAsync(new MqttClientUnsubscribeOptionsBuilder().WithTopicFilter(EventsTopic).Build(), cancellation);
+                        .WithTopicFilter(EventsTopic, MqttQualityOfServiceLevel.AtLeastOnce);
+                    if (signals is not null)
+                        subscription = subscription.WithTopicFilter(LotSignalIntake.MqttTopic, MqttQualityOfServiceLevel.AtLeastOnce);
                     await client.SubscribeAsync(subscription.Build(), cancellation);
                     log("mes.mqtt_connected", new() { ["broker"] = $"{host}:{port}", ["sessionPresent"] = result.IsSessionPresent });
                     delay = TimeSpan.FromSeconds(1);
@@ -91,6 +82,8 @@ public sealed class EventIntake(LotService lots, string host, int port, Action<s
     /// <summary>解析一則訊息並套用；格式不對的訊息記錄後略過（重送也一樣是錯的）。</summary>
     public bool Apply(string topic, string payload)
     {
+        if (signals is not null && LotSignalIntake.SenderFromTopic(topic) is { } sender)
+            return signals.Apply(sender, payload);
         JsonElement root;
         try
         {
@@ -106,92 +99,9 @@ public sealed class EventIntake(LotService lots, string host, int port, Action<s
             return false;
         if (topic.EndsWith("/events", StringComparison.Ordinal) && Str(root, "eventId") is { } eventId && Str(root, "kind") is { } kind)
             return lots.ApplyEapEvent(eventId, kind, Str(root, "lotId"));
-        if (topic.EndsWith("/fdc", StringComparison.Ordinal) && Str(root, "fdcEventId") is { } fdcId && Str(root, "kind") is { } fdcKind)
-        {
-            var applied = lots.ApplyHoldSignal(new HoldSignal("FDC", LotService.FdcHoldReason, fdcId, fdcKind, Str(root, "action"),
-                Str(root, "lotId"), Str(root, "waferId"), Str(root, "equipmentId"), Str(root, "chamber"), Summarize(root)));
-            if (applied)
-                log("mes.fdc", new() { ["lotId"] = Str(root, "lotId"), ["kind"] = fdcKind, ["action"] = Str(root, "action"), ["waferId"] = Str(root, "waferId") });
-            return applied;
-        }
-        if (topic.EndsWith("/yield", StringComparison.Ordinal) && Str(root, "yieldEventId") is { } yieldId && Str(root, "kind") is { } yieldKind)
-        {
-            var applied = lots.ApplyHoldSignal(new HoldSignal("YIELD", LotService.YieldHoldReason, yieldId, yieldKind, Str(root, "action"),
-                Str(root, "lotId"), Str(root, "waferId"), Str(root, "equipmentId"), Str(root, "chamber"), SummarizeYield(root)));
-            if (applied)
-                log("mes.yield", new() { ["lotId"] = Str(root, "lotId"), ["kind"] = yieldKind, ["action"] = Str(root, "action"), ["waferId"] = Str(root, "waferId") });
-            return applied;
-        }
-        // R2R：只有 R2R_ALARM（量測超出規格）帶 HOLD_LOT；R2R_UPDATE、R2R_RECOMMENDATION 是給畫面看的，不進 MES。
-        if (topic.EndsWith("/r2r", StringComparison.Ordinal) && Str(root, "r2rEventId") is { } r2rId && Str(root, "kind") is { } r2rKind
-            && r2rKind is "R2R_ALARM" or "R2R_WARNING")
-        {
-            var applied = lots.ApplyHoldSignal(new HoldSignal("R2R", LotService.R2rHoldReason, r2rId, r2rKind, Str(root, "action"),
-                Str(root, "lotId"), Str(root, "waferId"), Str(root, "equipmentId"), Str(root, "chamber"), SummarizeR2r(root)));
-            if (applied)
-                log("mes.r2r", new() { ["lotId"] = Str(root, "lotId"), ["kind"] = r2rKind, ["action"] = Str(root, "action"), ["waferId"] = Str(root, "waferId") });
-            return applied;
-        }
         return false;
     }
 
     private static string? Str(JsonElement root, string name) =>
         root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    /// <summary>良率事件的一行摘要，例如「PM2 Edge-Ring 3/5 wafers (LOT-0001-02,LOT-0001-04,LOT-0001-06) confidence 0.91」。</summary>
-    private static string SummarizeYield(JsonElement root)
-    {
-        var parts = new List<string>();
-        foreach (var name in new[] { "chamber", "pattern" })
-            if (Str(root, name) is { } text)
-                parts.Add(text);
-        if (root.TryGetProperty("window", out var window) && window.ValueKind == JsonValueKind.Object
-            && window.TryGetProperty("hits", out var hits) && hits.ValueKind == JsonValueKind.Number
-            && window.TryGetProperty("seen", out var seen) && seen.ValueKind == JsonValueKind.Number)
-        {
-            parts.Add($"{hits.GetInt32()}/{seen.GetInt32()} wafers");
-            if (window.TryGetProperty("wafers", out var wafers) && wafers.ValueKind == JsonValueKind.Array)
-                parts.Add("(" + string.Join(",", wafers.EnumerateArray().Where(w => w.ValueKind == JsonValueKind.String).Select(w => w.GetString())) + ")");
-        }
-        if (root.TryGetProperty("confidence", out var confidence) && confidence.ValueKind == JsonValueKind.Number)
-            parts.Add("confidence " + confidence.GetDouble().ToString("0.00", CultureInfo.InvariantCulture));
-        return string.Join(" ", parts);
-    }
-
-    /// <summary>R2R 事件的一行摘要，例如「PM1 etchDepth 463.2 nm spec 480–520 etchTimeS 50」。</summary>
-    private static string SummarizeR2r(JsonElement root)
-    {
-        static string Number(JsonElement value) => value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture);
-        var parts = new List<string>();
-        foreach (var name in new[] { "chamber", "parameter" })
-            if (Str(root, name) is { } text)
-                parts.Add(text);
-        if (root.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.Number)
-            parts.Add(Number(value) + (Str(root, "unit") is { } unit ? " " + unit : ""));
-        if (root.TryGetProperty("spec", out var spec) && spec.ValueKind == JsonValueKind.Object
-            && spec.TryGetProperty("lsl", out var lsl) && spec.TryGetProperty("usl", out var usl))
-            parts.Add($"spec {Number(lsl)}–{Number(usl)}");
-        if (root.TryGetProperty("etchTimeS", out var etchTime) && etchTime.ValueKind == JsonValueKind.Number)
-            parts.Add($"etchTimeS {Number(etchTime)}");
-        if (Str(root, "reason") is { } reason)
-            parts.Add(reason);
-        return string.Join(" ", parts);
-    }
-
-    /// <summary>給 hold 註解與履歷看的一行摘要，例如「PM1 chamberPressure 45 mTorr BEYOND_3_SIGMA（30.14–30.70）」。</summary>
-    private static string Summarize(JsonElement root)
-    {
-        var parts = new List<string>();
-        foreach (var name in new[] { "chamber", "parameter" })
-            if (Str(root, name) is { } text)
-                parts.Add(text);
-        if (root.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.Number)
-            parts.Add(value.GetDouble().ToString(CultureInfo.InvariantCulture) + (Str(root, "unit") is { } unit ? " " + unit : ""));
-        if (root.TryGetProperty("rules", out var rules) && rules.ValueKind == JsonValueKind.Array)
-            parts.Add(string.Join(",", rules.EnumerateArray().Select(r => r.TryGetProperty("rule", out var n) ? n.GetString() : null).OfType<string>()));
-        if (root.TryGetProperty("limits", out var limits) && limits.ValueKind == JsonValueKind.Object
-            && limits.TryGetProperty("lcl", out var lcl) && limits.TryGetProperty("ucl", out var ucl))
-            parts.Add($"({lcl.GetDouble().ToString(CultureInfo.InvariantCulture)}–{ucl.GetDouble().ToString(CultureInfo.InvariantCulture)})");
-        return string.Join(" ", parts);
-    }
 }

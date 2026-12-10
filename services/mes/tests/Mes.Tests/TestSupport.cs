@@ -77,3 +77,20 @@ public static class Ports
         return port;
     }
 }
+
+/// <summary>批次訊號：和 lot-signal-sources.json 相同的對應表，以及組訊息用的小工具。</summary>
+public static class Signals
+{
+    public static readonly LotSignalSources Sources = new(new Dictionary<string, IReadOnlyCollection<string>>
+    {
+        ["fdc"] = ["FDC_OOC"], ["yield"] = ["YIELD_PATTERN"], ["r2r"] = ["R2R_OOS"],
+    });
+
+    public static string Json(string signalId, string source, string reasonCode, string action = "HOLD_LOT", string kind = "ALARM",
+        string lotId = "LOT-0001", string? waferId = "LOT-0001-02", string summary = "PM1 summary") =>
+        System.Text.Json.JsonSerializer.Serialize(new
+        {
+            signalId, source, kind, action, reasonCode, lotId, waferId, equipmentId = "ETCH-DEMO-01", chamber = "PM1", summary,
+            sourceEventId = signalId, at = "2026-12-10T00:00:00.000Z",
+        });
+}

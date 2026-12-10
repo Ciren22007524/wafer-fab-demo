@@ -8,7 +8,7 @@ import pytest
 
 from dev_broker import BackgroundBroker
 from engine import FdcEngine
-from fdc_service import STATUS_TOPIC, FdcService, fdc_topic
+from fdc_service import STATUS_TOPIC, FdcService, fdc_topic, lot_signal_for, summarize
 
 TIMEOUT = 10
 
@@ -69,6 +69,7 @@ def test_measurements_over_mqtt_produce_fdc_alarm(port, tmp_path):
     assert service.subscribed.wait(TIMEOUT)
     downstream = Collector(port, "fab/+/+/fdc")
     status = Collector(port, STATUS_TOPIC)
+    signals = Collector(port, "fab/mes/+/lot-signal")
 
     eap = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"eap-{port}")
     eap.connect("127.0.0.1", port)
@@ -91,6 +92,16 @@ def test_measurements_over_mqtt_produce_fdc_alarm(port, tmp_path):
     assert out_topic == "fab/etch/ETCH-DEMO-01/fdc"
     assert (alarm["kind"], alarm["waferId"], alarm["action"], alarm["ppid"]) == ("FDC_ALARM", "LOT-1-09", "HOLD_LOT", "ET-DEMO-A")
     assert json.loads(log.read_text(encoding="utf-8").splitlines()[0])["fdcEventId"] == alarm["fdcEventId"]
+    # 沒有 RabbitMQ 時批次訊號走 MQTT（過渡用）
+    # amqtt 會把剛訂閱時的 retained 訊息（fab/fdc/status）也送給不相符的訂閱，所以照 topic 過濾
+    def alarms(messages):
+        return [s for topic, s, _ in messages if topic == "fab/mes/fdc/lot-signal" and s["kind"] == "FDC_ALARM"]
+
+    with signals.arrived:
+        assert signals.arrived.wait_for(lambda: alarms(signals.messages), TIMEOUT), signals.messages
+    [signal] = alarms(signals.messages)
+    assert (signal["signalId"], signal["action"], signal["reasonCode"]) == (alarm["fdcEventId"], "HOLD_LOT", "FDC_OOC")
+    signals.close()
     # 在線狀態是 retained
     assert status.wait_for(1)[0][1]["state"] == "ONLINE"
 
@@ -100,3 +111,17 @@ def test_measurements_over_mqtt_produce_fdc_alarm(port, tmp_path):
     eap.loop_stop()
     downstream.close()
     status.close()
+
+
+def test_summary_and_lot_signal_for_mes():
+    alarm = {"fdcEventId": "f1", "kind": "FDC_ALARM", "equipmentId": "ETCH-DEMO-01", "chamber": "PM1", "lotId": "LOT-0001",
+             "waferId": "LOT-0001-02", "parameter": "chamberPressure", "value": 45.0, "unit": "mTorr",
+             "rules": [{"rule": "BEYOND_3_SIGMA", "description": "…"}], "limits": {"center": 30.4, "sigma": 0.1, "ucl": 30.7, "lcl": 30.1},
+             "action": "HOLD_LOT"}
+    assert summarize(alarm) == "PM1 chamberPressure 45 mTorr BEYOND_3_SIGMA (30.1–30.7)"
+    signal = lot_signal_for(alarm)
+    assert (signal["signalId"], signal["source"], signal["action"], signal["reasonCode"]) == ("f1", "FDC", "HOLD_LOT", "FDC_OOC")
+    warning = {**alarm, "kind": "FDC_WARNING"}
+    del warning["action"]
+    assert lot_signal_for(warning)["action"] == "RECORD"
+    assert lot_signal_for({**alarm, "lotId": None}) is None

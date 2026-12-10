@@ -10,7 +10,7 @@ import pytest
 
 from controller import R2rEngine
 from dev_broker import BackgroundBroker
-from r2r_service import STATUS_TOPIC, R2rService
+from r2r_service import STATUS_TOPIC, R2rService, lot_signal_for, summarize
 
 TIMEOUT = 10
 TOKEN = "r2r-test-token-at-least-32-characters"
@@ -129,3 +129,14 @@ def test_chunked_request_body_is_read(fab):
     assert response.status == 200
     assert json.loads(response.read())["parameters"]["PM1.EtchTimeS"] == 50.0
     connection.close()
+
+def test_summary_and_which_events_become_lot_signals():
+    alarm = {"r2rEventId": "a1", "kind": "R2R_ALARM", "equipmentId": "ETCH-DEMO-01", "chamber": "PM1", "lotId": "LOT-0001",
+             "waferId": "LOT-0001-03", "parameter": "etchDepth", "value": 463.2, "unit": "nm", "etchTimeS": 50.0,
+             "spec": {"lsl": 480.0, "target": 500.0, "usl": 520.0}, "action": "HOLD_LOT"}
+    assert summarize(alarm) == "PM1 etchDepth 463.2 nm spec 480–520 etchTimeS 50"
+    signal = lot_signal_for(alarm)
+    assert (signal["signalId"], signal["source"], signal["action"], signal["reasonCode"]) == ("a1", "R2R", "HOLD_LOT", "R2R_OOS")
+    assert lot_signal_for({**alarm, "kind": "R2R_WARNING", "action": None, "reason": "x"})["action"] == "RECORD"
+    assert lot_signal_for({**alarm, "kind": "R2R_UPDATE"}) is None
+    assert lot_signal_for({**alarm, "kind": "R2R_RECOMMENDATION"}) is None

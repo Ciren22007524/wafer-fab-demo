@@ -90,6 +90,9 @@ class FdcService:
             self.client.publish(f"fab/{area}/{out['equipmentId']}/fdc", payload, qos=1)
             if self.bus:
                 self.bus.publish(area, out["equipmentId"], out, message_id=out["fdcEventId"], kind=out["kind"])
+            signal = lot_signal_for(out)
+            if signal:
+                fabbus.send_lot_signal(signal, bus=self.bus, mqtt_client=self.client)
             self.published += 1
             if self.log_file:
                 with self.log_file.open("a", encoding="utf-8") as f:
@@ -109,6 +112,33 @@ class FdcService:
         info.wait_for_publish(timeout=5)
         self.client.disconnect()
         self.client.loop_stop()
+
+
+HOLD_REASON = "FDC_OOC"
+
+
+def summarize(out):
+    """給 MES hold 註解與履歷的一行，例如「PM1 chamberPressure 45 mTorr BEYOND_3_SIGMA (30.1–30.7)」。"""
+    parts = [out[name] for name in ("chamber", "parameter") if isinstance(out.get(name), str)]
+    if isinstance(out.get("value"), (int, float)):
+        parts.append(fabbus.number(out["value"]) + (f" {out['unit']}" if out.get("unit") else ""))
+    rules = [r["rule"] for r in out.get("rules") or [] if isinstance(r, dict) and isinstance(r.get("rule"), str)]
+    if out.get("rules") is not None:
+        parts.append(",".join(rules))
+    limits = out.get("limits") or {}
+    if "lcl" in limits and "ucl" in limits:
+        parts.append(f"({fabbus.number(limits['lcl'])}–{fabbus.number(limits['ucl'])})")
+    return " ".join(parts)
+
+
+def lot_signal_for(out):
+    """每筆有批號的 FDC 事件都通知 MES：帶 HOLD_LOT 的要求 hold（FDC_OOC），其他只記履歷。"""
+    if not out.get("lotId"):
+        return None
+    return fabbus.lot_signal("FDC", kind=out["kind"], action="HOLD_LOT" if out.get("action") == "HOLD_LOT" else "RECORD",
+                             reason_code=HOLD_REASON, lot_id=out["lotId"], wafer_id=out.get("waferId"),
+                             equipment_id=out.get("equipmentId"), chamber=out.get("chamber"), summary=summarize(out),
+                             source_event_id=out["fdcEventId"], at=out.get("detectedAt"))
 
 
 def describe(out):

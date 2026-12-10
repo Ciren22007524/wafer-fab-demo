@@ -21,50 +21,52 @@ public sealed class EventIntakeTests : IDisposable
 
     public void Dispose() => database.Dispose();
 
-    private EventIntake Intake(int port = 1883) => new(lots, "127.0.0.1", port, (name, _) => { lock (logged) logged.Add(name); }, $"mes-test-{port}");
+    private void Log(string name, Dictionary<string, object?> _)
+    {
+        lock (logged)
+            logged.Add(name);
+    }
+
+    private EventIntake Intake(int port = 1883) => new(lots, "127.0.0.1", port, Log, $"mes-test-{port}", new LotSignalIntake(lots, Signals.Sources, Log));
 
     private static string EapEvent(string id, string kind) =>
         JsonSerializer.Serialize(new { eventId = id, epoch = "e", seq = 1, equipmentId = "ETCH-DEMO-01", kind, lotId = "LOT-0001", ppid = "ET-DEMO-A" });
 
-    private static string FdcEvent(string id, string? action) => JsonSerializer.Serialize(new
-    {
-        fdcEventId = id, kind = "FDC_ALARM", severity = "ALARM", equipmentId = "ETCH-DEMO-01", chamber = "PM1", ppid = "ET-DEMO-A",
-        lotId = "LOT-0001", waferId = "LOT-0001-02", parameter = "chamberPressure", value = 45.0, unit = "mTorr",
-        rules = new[] { new { rule = "BEYOND_3_SIGMA", description = "…" } },
-        limits = new { center = 30.4, sigma = 0.1, ucl = 30.7, lcl = 30.1 }, action,
-    });
-
     [Fact]
-    public void Routes_eap_and_fdc_messages_by_topic()
+    public void Routes_eap_events_and_lot_signals_by_topic()
     {
         var intake = Intake();
         Assert.True(intake.Apply("fab/etch/ETCH-DEMO-01/events", EapEvent("e1", "PROCESS_STARTED")));
         Assert.Equal(LotState.Running, lots.GetLot("LOT-0001")!.State);
-        Assert.True(intake.Apply("fab/etch/ETCH-DEMO-01/fdc", FdcEvent("f1", "HOLD_LOT")));
+        Assert.True(intake.Apply("fab/mes/fdc/lot-signal", Signals.Json("f1", "FDC", "FDC_OOC", summary: "PM1 chamberPressure 45 mTorr BEYOND_3_SIGMA (30.1–30.7)")));
         var hold = Assert.Single(lots.Holds("LOT-0001"));
-        Assert.Equal("PM1 chamberPressure 45 mTorr BEYOND_3_SIGMA (30.1–30.7)", hold.Comment);
+        Assert.Equal(("FDC_OOC", "FDC", "f1", "PM1 chamberPressure 45 mTorr BEYOND_3_SIGMA (30.1–30.7)"), (hold.ReasonCode, hold.Source, hold.RefId, hold.Comment));
         Assert.Equal([OutboxCommand.Register, OutboxCommand.Pause], lots.Outbox().Select(o => o.Command));
     }
 
     [Fact]
-    public void Yield_alarm_places_a_yield_pattern_hold()
+    public void Mqtt_sender_is_the_topic_and_must_match_the_source()
     {
         var intake = Intake();
         intake.Apply("fab/etch/ETCH-DEMO-01/events", EapEvent("e1", "PROCESS_STARTED"));
-        var alarm = JsonSerializer.Serialize(new
-        {
-            yieldEventId = "y1", kind = "YIELD_ALARM", severity = "ALARM", equipmentId = "ETCH-DEMO-01", chamber = "PM2",
-            lotId = "LOT-0001", waferId = "LOT-0001-06", pattern = "Edge-Ring", confidence = 0.912, defectDies = 140,
-            window = new { size = 5, seen = 5, hits = 3, minHits = 3, wafers = new[] { "LOT-0001-02", "LOT-0001-04", "LOT-0001-06" } },
-            action = "HOLD_LOT",
-        });
-        Assert.True(intake.Apply("fab/etch/ETCH-DEMO-01/yield", alarm));
-        Assert.False(intake.Apply("fab/etch/ETCH-DEMO-01/yield", alarm)); // 重送
+        // yield 的 topic 送 FDC 的訊號：來源不符
+        Assert.False(intake.Apply("fab/mes/yield/lot-signal", Signals.Json("f1", "FDC", "FDC_OOC")));
+        Assert.Contains("mes.signal_rejected", logged);
+        Assert.Empty(lots.Holds("LOT-0001"));
+        // 舊的 FDC／良率／R2R topic 不再處理
+        Assert.False(intake.Apply("fab/etch/ETCH-DEMO-01/fdc", Signals.Json("f2", "FDC", "FDC_OOC")));
+        Assert.True(intake.Apply("fab/mes/yield/lot-signal", Signals.Json("y1", "YIELD", "YIELD_PATTERN")));
+        Assert.False(intake.Apply("fab/mes/yield/lot-signal", Signals.Json("y1", "YIELD", "YIELD_PATTERN"))); // 重送
         var hold = Assert.Single(lots.Holds("LOT-0001"));
-        Assert.Equal(("YIELD_PATTERN", "YIELD", "LOT-0001-06"), (hold.ReasonCode, hold.Source, hold.WaferId));
-        Assert.Equal("PM2 Edge-Ring 3/5 wafers (LOT-0001-02,LOT-0001-04,LOT-0001-06) confidence 0.91", hold.Comment);
-        // fdcEventId 走 yield topic 不算數：每個 topic 只認自己的 ID 欄位。
-        Assert.False(intake.Apply("fab/etch/ETCH-DEMO-01/yield", FdcEvent("f1", "HOLD_LOT")));
+        Assert.Equal(("YIELD_PATTERN", "YIELD"), (hold.ReasonCode, hold.Source));
+    }
+
+    [Fact]
+    public void Without_a_signal_intake_lot_signal_topics_are_ignored()
+    {
+        var intake = new EventIntake(lots, "127.0.0.1", 1883, Log);
+        Assert.False(intake.Apply("fab/mes/fdc/lot-signal", Signals.Json("f1", "FDC", "FDC_OOC")));
+        Assert.Empty(lots.Holds("LOT-0001"));
     }
 
     [Fact]
@@ -105,8 +107,8 @@ public sealed class EventIntakeTests : IDisposable
                 await running;
             }
 
-            // MES 停機期間發布的 FDC hold：重新連線後由 broker 補送（persistent session）
-            await Publish("fab/etch/ETCH-DEMO-01/fdc", FdcEvent("f1", "HOLD_LOT"));
+            // MES 停機期間發布的 FDC 批次訊號：重新連線後由 broker 補送（persistent session）
+            await Publish("fab/mes/fdc/lot-signal", Signals.Json("f1", "FDC", "FDC_OOC"));
             var again = Intake(port);
             using var stop2 = new CancellationTokenSource();
             var running2 = again.RunAsync(stop2.Token);

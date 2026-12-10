@@ -123,6 +123,9 @@ class YieldService:
             self.client.publish(f"fab/{area}/{out['equipmentId']}/yield", payload, qos=1)
             if self.bus:
                 self.bus.publish(area, out["equipmentId"], out, message_id=out["yieldEventId"], kind=out["kind"])
+            signal = lot_signal_for(out)
+            if signal:
+                fabbus.send_lot_signal(signal, bus=self.bus, mqtt_client=self.client)
             self.published += 1
             self._log(out)
             self.echo(describe(out))
@@ -145,6 +148,32 @@ class YieldService:
         info.wait_for_publish(timeout=5)
         self.client.disconnect()
         self.client.loop_stop()
+
+
+HOLD_REASON = "YIELD_PATTERN"
+
+
+def summarize(out):
+    """給 MES 的一行，例如「PM2 Edge-Ring 3/5 wafers (LOT-0001-02,LOT-0001-04,LOT-0001-06) confidence 0.91」。"""
+    parts = [out[name] for name in ("chamber", "pattern") if isinstance(out.get(name), str)]
+    window = out.get("window") or {}
+    if isinstance(window.get("hits"), int) and isinstance(window.get("seen"), int):
+        parts.append(f"{window['hits']}/{window['seen']} wafers")
+        if isinstance(window.get("wafers"), list):
+            parts.append("(" + ",".join(w for w in window["wafers"] if isinstance(w, str)) + ")")
+    if isinstance(out.get("confidence"), (int, float)):
+        parts.append(f"confidence {out['confidence']:.2f}")
+    return " ".join(parts)
+
+
+def lot_signal_for(out):
+    """有批號的良率事件通知 MES：帶 HOLD_LOT 的要求 hold（YIELD_PATTERN），其他只記履歷。"""
+    if not out.get("lotId"):
+        return None
+    return fabbus.lot_signal("YIELD", kind=out["kind"], action="HOLD_LOT" if out.get("action") == "HOLD_LOT" else "RECORD",
+                             reason_code=HOLD_REASON, lot_id=out["lotId"], wafer_id=out.get("waferId"),
+                             equipment_id=out.get("equipmentId"), chamber=out.get("chamber"), summary=summarize(out),
+                             source_event_id=out["yieldEventId"], at=out.get("detectedAt"))
 
 
 def describe(out):

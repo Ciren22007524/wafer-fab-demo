@@ -4,15 +4,21 @@ using RabbitMQ.Client.Events;
 
 namespace Mes.Api;
 
+/// <summary>RabbitMQ 收到的一筆：<see cref="UserId"/> 是 broker 驗證過的寄件帳號（沒帶就是 null）。</summary>
+public sealed record AmqpMessage(string RoutingKey, string Body, string? UserId, string? MessageId);
+
 /// <summary>
-/// 從 RabbitMQ 的 <c>mes.eap-events</c> 收 EAP 事件（docs/adr/0001-rabbitmq-message-bus.md 階段 2），交給 <see cref="EventIntake.Apply"/>：
-/// 套用邏輯、去重（eventId）都和 MQTT 相同。queue 是 single active consumer 的 quorum queue，broker 替 MES 保留停機期間的事件。
-/// 處理成功（資料庫交易提交）才 ack；失敗時等一下再 nack 重送，第 <see cref="MaxAttempts"/> 次失敗不重送，
-/// 由 queue 的 dead-letter 設定送進 <c>mes.eap-events.dead</c>（RabbitMQ 4 的 nack 重送不算進 x-delivery-limit，所以自己數）。
+/// 收 MES 在 RabbitMQ 上的一個 queue（docs/adr/0001-rabbitmq-message-bus.md）：<c>mes.eap-events</c>（EAP 事件，<see cref="ForEapEvents"/>）
+/// 與 <c>mes.lot-signals</c>（批次訊號，<see cref="ForLotSignals"/>）。兩個都是 single active consumer 的 quorum queue，broker 替 MES 保留停機期間的訊息。
+/// <paramref name="handle"/> 正常回傳（資料庫交易已提交或訊息被略過）就 ack；丟出例外時等一下再 nack 重送，第 <see cref="MaxAttempts"/> 次失敗不重送，
+/// 由 queue 的 dead-letter 設定送進 <c>{queue}.dead</c>（RabbitMQ 4 的 nack 重送不算進 x-delivery-limit，所以自己數）。
+/// <paramref name="handle"/> 回傳 true 表示真的套用了（計入 <see cref="Applied"/>）。
 /// </summary>
-public sealed class AmqpEventIntake(EventIntake intake, Uri uri, Action<string, Dictionary<string, object?>> log, string queue = "mes.eap-events")
+public sealed class AmqpConsumer(Uri uri, string queue, Func<AmqpMessage, bool> handle, Action<string, Dictionary<string, object?>> log)
 {
     public const int MaxAttempts = 5;
+    public const string EapEventsQueue = "mes.eap-events";
+    public const string LotSignalsQueue = "mes.lot-signals";
     private IChannel? channel;
     private long applied;
 
@@ -22,7 +28,7 @@ public sealed class AmqpEventIntake(EventIntake intake, Uri uri, Action<string, 
     public async Task RunAsync(CancellationToken cancellation)
     {
         // 自己處理重連，不用 client 的自動復原：斷線後重新建立 channel 與 consumer
-        var factory = new ConnectionFactory { Uri = uri, ClientProvidedName = "mes", AutomaticRecoveryEnabled = false };
+        var factory = new ConnectionFactory { Uri = uri, ClientProvidedName = $"mes-{queue}", AutomaticRecoveryEnabled = false };
         var delay = TimeSpan.FromSeconds(1);
         while (!cancellation.IsCancellationRequested)
         {
@@ -52,7 +58,7 @@ public sealed class AmqpEventIntake(EventIntake intake, Uri uri, Action<string, 
             }
             catch (Exception error)
             {
-                log("mes.amqp_retry", new() { ["error"] = error.GetType().Name, ["detail"] = error.Message, ["retryMs"] = (int)delay.TotalMilliseconds });
+                log("mes.amqp_retry", new() { ["queue"] = queue, ["error"] = error.GetType().Name, ["detail"] = error.Message, ["retryMs"] = (int)delay.TotalMilliseconds });
             }
             finally
             {
@@ -66,12 +72,11 @@ public sealed class AmqpEventIntake(EventIntake intake, Uri uri, Action<string, 
 
     private async Task OnMessageAsync(IChannel owner, BasicDeliverEventArgs delivery)
     {
-        var topic = TopicFor(delivery.RoutingKey);
+        var message = new AmqpMessage(delivery.RoutingKey, Encoding.UTF8.GetString(delivery.Body.Span),
+            delivery.BasicProperties.UserId, delivery.BasicProperties.MessageId);
         try
         {
-            if (topic is null)
-                log("mes.amqp_unexpected", new() { ["routingKey"] = delivery.RoutingKey });
-            else if (intake.Apply(topic, Encoding.UTF8.GetString(delivery.Body.Span)))
+            if (handle(message))
                 Interlocked.Increment(ref applied);
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -80,7 +85,7 @@ public sealed class AmqpEventIntake(EventIntake intake, Uri uri, Action<string, 
             var requeue = attempt < MaxAttempts;
             log("mes.intake_failed", new()
             {
-                ["routingKey"] = delivery.RoutingKey, ["error"] = error.GetType().Name, ["detail"] = error.Message,
+                ["queue"] = queue, ["routingKey"] = delivery.RoutingKey, ["error"] = error.GetType().Name, ["detail"] = error.Message,
                 ["attempt"] = attempt, ["deadLetter"] = !requeue,
             });
             try
@@ -106,6 +111,18 @@ public sealed class AmqpEventIntake(EventIntake intake, Uri uri, Action<string, 
             log("mes.amqp_ack_failed", new() { ["error"] = ackError.GetType().Name });
         }
     }
+
+    /// <summary>EAP 事件：routing key 換成 MQTT topic 後交給 <see cref="EventIntake.Apply"/>（套用邏輯、以 eventId 去重都和 MQTT 相同）。</summary>
+    public static Func<AmqpMessage, bool> ForEapEvents(EventIntake intake, Action<string, Dictionary<string, object?>> log) => message =>
+    {
+        if (TopicFor(message.RoutingKey) is { } topic)
+            return intake.Apply(topic, message.Body);
+        log("mes.amqp_unexpected", new() { ["routingKey"] = message.RoutingKey });
+        return false;
+    };
+
+    /// <summary>批次訊號：寄件者是 broker 驗證過的 user_id（RabbitMQ 的 topic 權限另外限制每個帳號只能用自己的 routing key）。</summary>
+    public static Func<AmqpMessage, bool> ForLotSignals(LotSignalIntake signals) => message => signals.Apply(message.UserId, message.Body);
 
     /// <summary>routing key <c>eap.{area}.{equipmentId}</c> → 對應的 MQTT topic <c>fab/{area}/{equipmentId}/events</c>（沿用 EventIntake 的判斷）。</summary>
     internal static string? TopicFor(string routingKey)

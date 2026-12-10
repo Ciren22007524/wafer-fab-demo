@@ -8,7 +8,7 @@ R2R 服務（`services/r2r/r2r_service.py`）訂閱 EAP 的 `METROLOGY` 事件�
 機台 ──METROLOGY（深度、實際蝕刻時間）──▶ EAP ──MQTT──▶ R2R（EWMA 更新）
 MES track-in ──POST /recommendations──▶ R2R ──{PM1.EtchTimeS, PM2.EtchTimeS}──▶ MES
 MES ──POST /lots（recipeParameters）──▶ EAP ──S16F11 PRRECIPEMETHOD=2──▶ 機台
-R2R ──R2R_ALARM（HOLD_LOT）──▶ MES：R2R_OOS hold → EAP PAUSE
+R2R ──R2R_ALARM（HOLD_LOT）的批次訊號（lot-signals.md）──▶ MES：R2R_OOS hold → EAP PAUSE
 ```
 
 ## HTTP

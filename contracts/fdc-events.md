@@ -13,6 +13,9 @@ FDC 訂閱 EAP 的機台事件（[eap-events.md](eap-events.md)），用 SPC 管
 `{area}`、`{equipmentId}` 和來源事件的 topic 相同，例如 `fab/etch/ETCH-DEMO-01/events` 的判斷結果發布到
 `fab/etch/ETCH-DEMO-01/fdc`。訂閱全廠的 FDC 結果用 `fab/+/+/fdc`。
 
+> MES 不訂閱這個 topic：要 hold 或記履歷時服務另外送一筆[批次訊號](lot-signals.md)（RabbitMQ 搬遷階段 3）。
+> 有 RabbitMQ 時事件也發到 `fab.events`（routing key `fdc.{area}.{equipmentId}`）。
+
 ## 事件格式
 
 ```json

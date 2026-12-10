@@ -1,6 +1,6 @@
 # ADR 0001：服務之間的訊息改用 RabbitMQ
 
-- 狀態：**已採用，實作中**：階段 1、2 完成（見[第 7 節](#7-分階段實作)）
+- 狀態：**已採用，實作中**：階段 1–3 完成（見[第 7 節](#7-分階段實作)）
 - 日期：2026-12-10
 - 取代：目前的 MQTT（Mosquitto／開發用 amqtt）與服務之間的 HTTP 指令
 
@@ -263,7 +263,7 @@ RPC 回覆經預設 exchange，所以 eap、r2r、mes 另外有 `amq.default` �
 | --- | --- | --- |
 | 1. 基礎 ✅ | `infra/rabbitmq/`（拓樸產生器與 definitions.json）；一鍵啟動腳本用 Docker 啟動 RabbitMQ；CI 啟動 RabbitMQ 跑整合測試；Python 匯流排封裝 `services/common/fabbus.py`（發布確認、手動 ack、dead-letter、心跳、RPC） | MQTT 照舊運作。C# 的封裝移到階段 2 和 EAP 一起做（要用 CI 驗證） |
 | 2. ① 事件 ✅ | EAP 改發 `fab.events`；FDC、良率、R2R、MES、儀表板改收 queue；心跳取代 retained 狀態 | EAP 這一階段**同時**發 MQTT 與 RabbitMQ，消費者可以一個一個搬 |
-| 3. ② 批次訊號 | MES 收 `mes.lot-signals`（通用格式＋來源對應表）；FDC、良率、R2R 改送批次訊號；摘要移到各服務 | 移除 MES 的 `fdc`／`yield`／`r2r` topic 處理 |
+| 3. ② 批次訊號 ✅ | MES 收 `mes.lot-signals`（通用格式＋來源對應表）；FDC、良率、R2R 改送批次訊號；摘要移到各服務 | 移除 MES 的 `fdc`／`yield`／`r2r` topic 處理 |
 | 4. ③ 指令 | MES → EAP、MES → R2R、派工 → MES／R2R 改 RPC | 機器之間的 HTTP 指令移除，給人用的 HTTP 保留 |
 | 5. 收尾 | 移除 MQTT 與 amqtt、paho-mqtt、MQTTnet；更新 README、architecture.md、全部契約 | – |
 
@@ -277,7 +277,19 @@ RPC 回覆經預設 exchange，所以 eap、r2r、mes 另外有 `amq.default` �
 - **FDC、良率、R2R**（`fabbus.ServiceBus`）：機台事件改從 `{服務}.eap-events` 收，MQTT 不再訂閱機台事件；
   結果**同時**發 MQTT（MES 在階段 3 之前還從 MQTT 收）與 `fab.events`（`{服務}.{area}.{equipmentId}`）；心跳發 `fab.status`。
 - **派工**：只發布，事件同時發 MQTT 與 `fab.events`（`dispatch.etch.{equipmentId}`）。
-- **MES**（`AmqpEventIntake`）：機台事件改從 `mes.eap-events` 收（不再訂閱 MQTT 的機台事件），FDC／良率／R2R 結果仍從 MQTT 收。
+- **MES**（`AmqpConsumer`）：機台事件改從 `mes.eap-events` 收（不再訂閱 MQTT 的機台事件），FDC／良率／R2R 結果仍從 MQTT 收（階段 3 改成批次訊號）。
 - **儀表板**：設了 `FAB_AMQP_URL` 就用只看用的 exclusive queue 綁 `fab.events #`、`fab.status #`；
   心跳超過 15 秒沒來顯示離線。和 MQTT 的 persistent session 不同，儀表板沒開時不累積事件。
 - **一鍵啟動**：就緒判斷改看 `fab.status` 心跳（`launcher` 帳號，只能看 `fab.status`）。
+
+### 階段 3 的實際做法
+
+- 格式與規則寫在 [contracts/lot-signals.md](../../contracts/lot-signals.md)。
+- **FDC、良率、R2R** 各自產生摘要與批次訊號（`summarize`、`lot_signal_for`，原本在 MES 的 `Summarize*`），
+  用 `fabbus.send_lot_signal` 送出。`signalId` 用來源事件的 ID（`fdcEventId` 等），hold 的 `refId` 照舊指回來源事件。
+- **MES**（`LotSignalIntake`）：只認通用格式；寄件者（AMQP `user_id`）要等於 `source`，原因碼要在
+  `lot-signal-sources.json` 的對應表裡。`EventIntake` 不再處理 `fdc`／`yield`／`r2r` topic。
+  有 `--amqp` 時 MES 完全不用 MQTT（`mes.eap-events` 與 `mes.lot-signals` 兩個 `AmqpConsumer`）。
+- **沒有 RabbitMQ 時的過渡做法**：同一個格式改送 MQTT `fab/mes/{來源}/lot-signal`，寄件者是 topic 第三段（沒有驗證，
+  和原本 MQTT 的安全性相同），讓 `--rabbitmq off` 的展示仍然能 hold。階段 5 移除。
+- 各服務的結果事件（`fab/…/fdc` 等與 `fab.events`）照發，給儀表板與之後的服務看；MES 不再訂閱。

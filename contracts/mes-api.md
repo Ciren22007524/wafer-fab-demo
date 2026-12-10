@@ -7,11 +7,9 @@ MES 管批次（一個 FOUP 一批）、路線、過站、hold／release 與履�
 | --- | --- | --- |
 | 操作員／上層系統 → MES | HTTP（本文件） | 建立批次、track-in、hold、release、查詢 |
 | MES → EAP | EAP 的 HTTP 指令 API（`POST /lots`、`/commands/start\|pause\|resume`） | 登記批次、開工、暫停、繼續 |
-| EAP → MES | MQTT `fab/+/+/events`（[eap-events.md](eap-events.md)） | `PROCESS_STARTED` → track-in，`PROCESS_COMPLETED` → track-out |
-| FDC → MES | MQTT `fab/+/+/fdc`（[fdc-events.md](fdc-events.md)） | `HOLD_LOT` → `FDC_OOC` hold，其他只記履歷 |
-| 良率監控 → MES | MQTT `fab/+/+/yield`（[yield-events.md](yield-events.md)） | `HOLD_LOT` → `YIELD_PATTERN` hold |
+| EAP → MES | RabbitMQ `mes.eap-events`（沒有 RabbitMQ 時 MQTT `fab/+/+/events`；[eap-events.md](eap-events.md)） | `PROCESS_STARTED` → track-in，`PROCESS_COMPLETED` → track-out |
+| FDC、良率監控、R2R → MES | 批次訊號：RabbitMQ `mes.lot-signals`（沒有 RabbitMQ 時 MQTT `fab/mes/{來源}/lot-signal`；[lot-signals.md](lot-signals.md)） | `HOLD_LOT` → 依原因碼 hold（`FDC_OOC`、`YIELD_PATTERN`、`R2R_OOS`），`RECORD` 只記履歷 |
 | MES → R2R | R2R 的 HTTP `POST /recommendations`（[r2r.md](r2r.md)） | track-in 前取每個 chamber 的配方參數（啟動時給 `--r2r-url` 才啟用） |
-| R2R → MES | MQTT `fab/+/+/r2r`（[r2r.md](r2r.md)） | `HOLD_LOT` → `R2R_OOS` hold；`R2R_ALARM`、`R2R_WARNING` 記履歷 |
 | 派工 → MES | HTTP `GET /lots`、`POST /lots/{lotId}/track-in`（[dispatch.md](dispatch.md)） | 依 `priority`、`dueAt`、`waitingSince` 決定下一批並 track-in |
 
 所有批號、片號與數值都是展示資料。
@@ -61,20 +59,20 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
   - 成功，或機台回 HCACK 5（已經是這個狀態）：`DONE`。
   - EAP／機台暫時連不上（HTTP 502／503／504 或連線失敗）：退避重送，1 秒起每次加倍，最多 60 秒。
   - EAP 明確拒絕（例如批次已不在加工）：`FAILED`，記在履歷，不再重送。
-- **去重**：EAP 事件以 `eventId`、FDC 事件以 `fdcEventId`、良率事件以 `yieldEventId` 去重，記錄和狀態變更在同一個交易，
-  MQTT 重送或 MES 重啟後補收都不會重複過站或重複 hold。去重紀錄保留 7 天。
-- **MQTT**：固定 client id、clean session = false、QoS 1；處理成功才回 PUBACK，失敗時主動斷線讓 broker 重送。
+- **去重**：EAP 事件以 `eventId`、批次訊號以 `signalId` 去重，記錄和狀態變更在同一個交易，
+  重送或 MES 重啟後補收都不會重複過站或重複 hold。去重紀錄保留 7 天。
+- **RabbitMQ**（`--amqp`）：`mes.eap-events`、`mes.lot-signals` 是 single active consumer 的 quorum queue；處理成功才 ack，
+  資料庫錯誤等暫時性問題 nack 重送，第 5 次失敗進 `{queue}.dead`。
+- **MQTT**（沒有 `--amqp` 時）：固定 client id、clean session = false、QoS 1；處理成功才回 PUBACK，失敗時主動斷線讓 broker 重送。
 - **track-in 的兩個來源**：API 的 track-in 與 EAP 的 `PROCESS_STARTED` 誰先到都一樣。
   開工時批次已經有 hold（例如檢查與開工之間剛好被 hold）：馬上要求 PAUSE。
 - **track-out**：`PROCESS_COMPLETED` 時前進到下一站，有 hold 也照記（加工已經做完）；下一站重新登記給 EAP（配方不同）。
 
 ## Hold 規則
 
-- FDC 事件帶 `action: HOLD_LOT`：批次沒有未解除的 `FDC_OOC` hold 時建立一筆（`refId` = `fdcEventId`、source `FDC`）；
-  已經有時只記履歷。同一段異常會連續好幾片 ALARM，這樣只 hold 一次；解除後再 ALARM 就是新的 hold。
-- 良率事件帶 `action: HOLD_LOT`：同樣的規則，原因是 `YIELD_PATTERN`（`refId` = `yieldEventId`、source `YIELD`）。
-  兩種原因各自判斷：FDC hold 還在時，良率監控的 hold 照樣建立，工程師要分別確認（壓力問題和晶圓圖上的問題不一定是同一件事）。
-- R2R 事件帶 `action: HOLD_LOT`（深度超規，同一批同一個 chamber 只會要求一次）：同樣的規則，原因是 `R2R_OOS`
-  （`refId` = `r2rEventId`、source `R2R`）。沒有 `action` 的 `R2R_ALARM`、`R2R_WARNING` 只記履歷。
+- 批次訊號帶 `action: HOLD_LOT`：批次沒有同一個 `reasonCode` 的未解除 hold 時建立一筆（`refId` = `signalId`，也就是來源事件的 ID；
+  source 是訊號的 `source`，例如 `FDC`）；已經有時只記履歷。同一段異常會連續好幾片 ALARM，這樣只 hold 一次；解除後再 ALARM 就是新的 hold。
+  `RECORD` 只記履歷。哪些事件要送、送 `HOLD_LOT` 還是 `RECORD` 由各服務決定（[lot-signals.md](lot-signals.md#目前的來源)）。
+- 不同原因各自判斷：FDC hold 還在時，良率監控的 hold 照樣建立，工程師要分別確認（壓力問題和晶圓圖上的問題不一定是同一件事）。
 - 加工中的批次出現第一筆有效 hold 時要求 EAP PAUSE；最後一筆 hold 解除、且之前要求過 PAUSE 時要求 RESUME。
 - 工程師 hold（`POST /lots/{lotId}/holds`）、FDC hold、良率 hold 可以同時存在，要全部解除才會 RESUME。

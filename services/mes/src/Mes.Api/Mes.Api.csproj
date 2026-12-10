@@ -11,4 +11,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Mes.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- 批次訊號的來源對應表（LotSignalSources）：可以用 --signal-sources 換成別的檔 -->
+    <None Update="lot-signal-sources.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

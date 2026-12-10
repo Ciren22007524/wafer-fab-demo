@@ -4,7 +4,9 @@
 各介面的欄位細節以 [`contracts/`](../contracts) 為準，這裡只講結構與串接方式。
 
 > **搬遷中**：服務之間的訊息正從 MQTT／HTTP 改成 RabbitMQ，見 [ADR 0001](adr/0001-rabbitmq-message-bus.md)。
-> 階段 2 完成：有 RabbitMQ 時機台事件走 `fab.events`（各服務自己的 queue），本文的 MQTT 路徑在 `--rabbitmq off` 時仍是完整的做法。
+> 階段 2、3 完成：有 RabbitMQ 時機台事件走 `fab.events`（各服務自己的 queue）；要 MES hold 的服務改送通用格式的
+> [批次訊號](../contracts/lot-signals.md)，MES 不再訂閱 `fdc`／`yield`／`r2r` topic。本文的圖還是搬遷前的樣子，階段 5 一起更新；
+> 新增「事件分析型」服務時，hold 請照批次訊號的做法送。
 > 這份文件描述的是**目前**的實作，搬完後會一起更新。
 
 ## 1. 整體架構

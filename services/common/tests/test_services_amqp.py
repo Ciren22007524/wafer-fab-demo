@@ -42,6 +42,19 @@ def collect(channel, queue_name, n, timeout=10.0):
         channel.cancel()
 
 
+def collect_until(channel, queue_name, predicate, timeout=10.0):
+    """一直收到 predicate(body) 成立的那一筆（含）為止。"""
+    out = []
+    try:
+        for method, properties, body in channel.consume(queue_name, auto_ack=True, inactivity_timeout=timeout):
+            assert method is not None, f"stopped after {len(out)}: {out}"
+            out.append((properties, json.loads(body)))
+            if predicate(out[-1][1]):
+                return out
+    finally:
+        channel.cancel()
+
+
 @pytest.fixture
 def mqtt_port():
     from dev_broker import BackgroundBroker
@@ -114,6 +127,13 @@ def test_fdc_service_over_rabbitmq(mqtt_port, admin, closing, eap, tmp_path):
     [(properties, alarm)] = collect(admin, out, 1)
     assert (alarm["kind"], alarm["waferId"], alarm["action"]) == ("FDC_ALARM", "LOT-1-09", "HOLD_LOT")
     assert (properties.message_id, properties.user_id) == (alarm["fdcEventId"], "fdc")
+    # 批次訊號：mes.lot-signals 裡依序有 FDC 的每一筆（Phase I 之後的判異），最後一筆是要求 hold 的
+    signals = collect_until(admin, "mes.lot-signals", lambda body: body["action"] == "HOLD_LOT")
+    properties, signal = signals[-1]
+    assert (signal["signalId"], signal["source"], signal["reasonCode"], signal["lotId"]) == (
+        alarm["fdcEventId"], "FDC", "FDC_OOC", "LOT-1")
+    assert (properties.message_id, properties.type, properties.user_id) == (alarm["fdcEventId"], "FDC_ALARM", "fdc")
+    assert signal["summary"].startswith("PM1 ") and "BEYOND_3_SIGMA" in signal["summary"]
 
 
 def test_r2r_service_over_rabbitmq(mqtt_port, admin, closing, eap, tmp_path):
@@ -132,6 +152,12 @@ def test_r2r_service_over_rabbitmq(mqtt_port, admin, closing, eap, tmp_path):
     events = [body for _, body in collect(admin, out, 3)]
     assert [e["kind"] for e in events] == ["R2R_UPDATE", "R2R_UPDATE", "R2R_ALARM"]
     assert service.areas[EQ] == "etch"
+    # 只有 R2R_ALARM 通知 MES；R2R_UPDATE 不送
+    [(properties, signal)] = collect(admin, "mes.lot-signals", 1)
+    assert (signal["signalId"], signal["kind"], signal["action"], signal["reasonCode"]) == (
+        events[2]["r2rEventId"], "R2R_ALARM", "HOLD_LOT", "R2R_OOS")
+    assert properties.user_id == "r2r"
+    assert admin.queue_declare("mes.lot-signals", passive=True).method.message_count == 0
 
 
 def test_dispatch_service_publishes_to_rabbitmq(mqtt_port, admin, closing, tmp_path):

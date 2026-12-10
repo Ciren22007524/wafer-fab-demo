@@ -5,10 +5,13 @@ FDC 或良率監控判斷異常時要求 hold，MES 記下 hold 並叫 EAP 暫�
 （良率監控的閉環見 [analytics README](../analytics/README.md#3-即時良率監控fdc-看不到的-chamber-問題)）：
 
 ```text
-機台 ──HSMS──▶ EAP ──MQTT events──▶ FDC ──MQTT fdc (HOLD_LOT)──▶ MES
-  ▲                                                               │
-  └──────────── S2F41 PAUSE／RESUME ◀── EAP HTTP 指令 ◀── outbox ──┘
+機台 ──HSMS──▶ EAP ──events──▶ FDC ──批次訊號 (HOLD_LOT)──▶ MES
+  ▲                                                          │
+  └─────────── S2F41 PAUSE／RESUME ◀── EAP HTTP 指令 ◀── outbox ──┘
 ```
+
+事件與批次訊號在有 RabbitMQ 時走 `fab.events`／`mes.lot-signals`（`--amqp`），沒有時走 MQTT；
+批次訊號的格式與來源對應表（`src/Mes.Api/lot-signal-sources.json`）見 [contracts/lot-signals.md](../../contracts/lot-signals.md)。
 
 API 與一致性規則見 [contracts/mes-api.md](../../contracts/mes-api.md)。所有批號、片號與數值都是展示資料。
 

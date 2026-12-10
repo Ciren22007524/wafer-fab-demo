@@ -106,6 +106,9 @@ class R2rService:
             self.client.publish(f"fab/{area}/{out['equipmentId']}/r2r", payload, qos=1)
             if self.bus:
                 self.bus.publish(area, out["equipmentId"], out, message_id=out["r2rEventId"], kind=out["kind"])
+            signal = lot_signal_for(out)
+            if signal:
+                fabbus.send_lot_signal(signal, bus=self.bus, mqtt_client=self.client)
             if self.log_file:
                 with self.log_file.open("a", encoding="utf-8") as f:
                     f.write(payload + "\n")
@@ -221,6 +224,36 @@ class R2rService:
         info.wait_for_publish(timeout=5)
         self.client.disconnect()
         self.client.loop_stop()
+
+
+HOLD_REASON = "R2R_OOS"
+# R2R_UPDATE、R2R_RECOMMENDATION、R2R_RESET 是給畫面看的，不通知 MES
+SIGNAL_KINDS = ("R2R_ALARM", "R2R_WARNING")
+
+
+def summarize(out):
+    """給 MES 的一行，例如「PM1 etchDepth 463.2 nm spec 480–520 etchTimeS 50」。"""
+    parts = [out[name] for name in ("chamber", "parameter") if isinstance(out.get(name), str)]
+    if isinstance(out.get("value"), (int, float)):
+        parts.append(fabbus.number(out["value"], 3) + (f" {out['unit']}" if out.get("unit") else ""))
+    spec = out.get("spec") or {}
+    if "lsl" in spec and "usl" in spec:
+        parts.append(f"spec {fabbus.number(spec['lsl'], 3)}–{fabbus.number(spec['usl'], 3)}")
+    if isinstance(out.get("etchTimeS"), (int, float)):
+        parts.append(f"etchTimeS {fabbus.number(out['etchTimeS'], 3)}")
+    if out.get("reason"):
+        parts.append(out["reason"])
+    return " ".join(parts)
+
+
+def lot_signal_for(out):
+    """R2R_ALARM（量測超出規格，帶 HOLD_LOT）要求 hold（R2R_OOS）；R2R_WARNING 與沒帶 action 的 ALARM 只記履歷。"""
+    if out.get("kind") not in SIGNAL_KINDS or not out.get("lotId"):
+        return None
+    return fabbus.lot_signal("R2R", kind=out["kind"], action="HOLD_LOT" if out.get("action") == "HOLD_LOT" else "RECORD",
+                             reason_code=HOLD_REASON, lot_id=out["lotId"], wafer_id=out.get("waferId"),
+                             equipment_id=out.get("equipmentId"), chamber=out.get("chamber"), summary=summarize(out),
+                             source_event_id=out["r2rEventId"], at=out.get("detectedAt"))
 
 
 def describe(out):

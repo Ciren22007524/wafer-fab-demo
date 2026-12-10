@@ -8,7 +8,7 @@ import pytest
 
 from dev_broker import BackgroundBroker
 from pattern_monitor import HOLD_LOT, PatternMonitor, decode_map
-from yield_service import STATUS_TOPIC, YieldService, yield_topic
+from yield_service import STATUS_TOPIC, YieldService, lot_signal_for, summarize, yield_topic
 
 GOOD = [".11.", "1111", "1111", ".11."]
 RING = [".XX.", "X11X", "X11X", ".XX."]
@@ -141,7 +141,8 @@ def test_wafer_maps_over_mqtt_produce_yield_alarm(tmp_path):
 
         ready = threading.Event()
         downstream = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"mes-{port}")
-        downstream.on_connect = lambda c, *_: (c.subscribe("fab/+/+/yield", qos=1), c.subscribe(STATUS_TOPIC, qos=1), ready.set())
+        downstream.on_connect = lambda c, *_: (c.subscribe("fab/+/+/yield", qos=1), c.subscribe(STATUS_TOPIC, qos=1),
+                                                   c.subscribe("fab/mes/+/lot-signal", qos=1), ready.set())
         downstream.on_message = on_message
         downstream.connect("127.0.0.1", port)
         downstream.loop_start()
@@ -161,6 +162,12 @@ def test_wafer_maps_over_mqtt_produce_yield_alarm(tmp_path):
         alarms = [p for t, p in received if t == "fab/etch/ETCH-DEMO-01/yield"]
         assert len(alarms) == 1 and alarms[0]["waferId"] == "LOT-0001-04" and alarms[0]["action"] == HOLD_LOT
         assert any(t == STATUS_TOPIC and p["state"] == "ONLINE" for t, p in received)
+        # 沒有 RabbitMQ 時批次訊號走 MQTT（過渡用）
+        with arrived:
+            assert arrived.wait_for(lambda: any(t == "fab/mes/yield/lot-signal" for t, _ in received), TIMEOUT), received
+        [signal] = [p for t, p in received if t == "fab/mes/yield/lot-signal"]
+        assert (signal["signalId"], signal["source"], signal["action"], signal["reasonCode"], signal["lotId"]) == (
+            alarms[0]["yieldEventId"], "YIELD", "HOLD_LOT", "YIELD_PATTERN", "LOT-0001")
 
         service.stop()
         eap.loop_stop(); eap.disconnect()
@@ -168,3 +175,17 @@ def test_wafer_maps_over_mqtt_produce_yield_alarm(tmp_path):
         lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         assert [r["kind"] for r in lines].count("WAFER_CLASSIFIED") == 4
         assert [r["kind"] for r in lines].count("YIELD_ALARM") == 1
+
+
+def test_summary_and_lot_signal_for_mes():
+    alarm = {"yieldEventId": "y1", "kind": "YIELD_ALARM", "equipmentId": "ETCH-DEMO-01", "chamber": "PM2",
+             "lotId": "LOT-0001", "waferId": "LOT-0001-06", "pattern": "Edge-Ring", "confidence": 0.912,
+             "window": {"size": 5, "seen": 5, "hits": 3, "minHits": 3, "wafers": ["LOT-0001-02", "LOT-0001-04", "LOT-0001-06"]},
+             "action": "HOLD_LOT", "detectedAt": "2026-12-10T00:00:00.000Z"}
+    assert summarize(alarm) == "PM2 Edge-Ring 3/5 wafers (LOT-0001-02,LOT-0001-04,LOT-0001-06) confidence 0.91"
+    signal = lot_signal_for(alarm)
+    assert signal == {"signalId": "y1", "source": "YIELD", "kind": "YIELD_ALARM", "action": "HOLD_LOT", "reasonCode": "YIELD_PATTERN",
+                      "lotId": "LOT-0001", "waferId": "LOT-0001-06", "equipmentId": "ETCH-DEMO-01", "chamber": "PM2",
+                      "summary": summarize(alarm), "sourceEventId": "y1", "at": "2026-12-10T00:00:00.000Z"}
+    assert lot_signal_for({**alarm, "action": None})["action"] == "RECORD"
+    assert lot_signal_for({**alarm, "lotId": None}) is None

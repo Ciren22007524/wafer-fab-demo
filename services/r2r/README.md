@@ -19,7 +19,7 @@ MES ──▶ EAP ──S16F11 PRRECIPEMETHOD=2（配方參數）──▶ 機�
 | --- | --- |
 | 模擬機台 | 蝕刻深度模型（`EtchModel.cs`）：PM2 基準速率慢 1.5%、每片老化 0.04%、PM 清潔回到基準；`etch-rate` 故障讓 PM1 速率掉 7%。每片加工完回報 CEID 310（深度 nm、實際蝕刻時間）。S16F11 接受 PRRECIPEMETHOD=2 與 `{PM1,PM2}.EtchTimeS`，超出配方 `etchTimeS` ±10% 就拒絕 process job。控制介面多了 `POST /maintenance` |
 | EAP | CEID 310 → `METROLOGY` 事件（`value`、`unit`、`etchTimeS`、`ppid`）；`POST /lots` 接受 `recipeParameters`，建立 process job 時帶給機台 |
-| MES | `--r2r-url`：track-in 前向 R2R 要參數，連同配方登記給 EAP；履歷記 `R2R_SETTINGS`。R2R 沒回應時照常開工（`R2R_UNAVAILABLE`），R2R 停機不擋生產。訂閱 `fab/+/+/r2r`，`HOLD_LOT` → `R2R_OOS` hold |
+| MES | `--r2r-url`：track-in 前向 R2R 要參數，連同配方登記給 EAP；履歷記 `R2R_SETTINGS`。R2R 沒回應時照常開工（`R2R_UNAVAILABLE`），R2R 停機不擋生產。`R2R_ALARM`、`R2R_WARNING` 由 R2R 另外送[批次訊號](../../contracts/lot-signals.md)，`HOLD_LOT` → `R2R_OOS` hold |
 | R2R | `controller.py`（EWMA、建議、重設、狀態檔）、`r2r_service.py`（MQTT、HTTP） |
 | 儀表板 | 每個 chamber 一張深度圖（有 R2R、無 R2R 的估計、規格）、每片的蝕刻時間、track-in 的參數；`etch-rate` 故障、PM 清潔（清潔 chamber 並重設 R2R） |
 
