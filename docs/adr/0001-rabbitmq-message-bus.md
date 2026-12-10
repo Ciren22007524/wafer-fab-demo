@@ -1,6 +1,6 @@
 # ADR 0001：服務之間的訊息改用 RabbitMQ
 
-- 狀態：**已採用，實作中**：階段 1–3 完成（見[第 7 節](#7-分階段實作)）
+- 狀態：**已採用，實作中**：階段 1–3 完成，階段 4 進行中（Python 端完成，C# 端未做）（見[第 7 節](#7-分階段實作)）
 - 日期：2026-12-10
 - 取代：目前的 MQTT（Mosquitto／開發用 amqtt）與服務之間的 HTTP 指令
 
@@ -264,7 +264,7 @@ RPC 回覆經預設 exchange，所以 eap、r2r、mes 另外有 `amq.default` �
 | 1. 基礎 ✅ | `infra/rabbitmq/`（拓樸產生器與 definitions.json）；一鍵啟動腳本用 Docker 啟動 RabbitMQ；CI 啟動 RabbitMQ 跑整合測試；Python 匯流排封裝 `services/common/fabbus.py`（發布確認、手動 ack、dead-letter、心跳、RPC） | MQTT 照舊運作。C# 的封裝移到階段 2 和 EAP 一起做（要用 CI 驗證） |
 | 2. ① 事件 ✅ | EAP 改發 `fab.events`；FDC、良率、R2R、MES、儀表板改收 queue；心跳取代 retained 狀態 | EAP 這一階段**同時**發 MQTT 與 RabbitMQ，消費者可以一個一個搬 |
 | 3. ② 批次訊號 ✅ | MES 收 `mes.lot-signals`（通用格式＋來源對應表）；FDC、良率、R2R 改送批次訊號；摘要移到各服務 | 移除 MES 的 `fdc`／`yield`／`r2r` topic 處理 |
-| 4. ③ 指令 | MES → EAP、MES → R2R、派工 → MES／R2R 改 RPC | 機器之間的 HTTP 指令移除，給人用的 HTTP 保留 |
+| 4. ③ 指令（進行中） | MES → EAP、MES → R2R、派工 → MES／R2R 改 RPC | 機器之間的 HTTP 指令移除，給人用的 HTTP 保留 |
 | 5. 收尾 | 移除 MQTT 與 amqtt、paho-mqtt、MQTTnet；更新 README、architecture.md、全部契約 | – |
 
 驗證：這個雲端工作環境沒有 .NET SDK（下載網址被網路設定擋住），C# 的部分在本機跑 `dotnet test`
@@ -293,3 +293,20 @@ RPC 回覆經預設 exchange，所以 eap、r2r、mes 另外有 `amq.default` �
 - **沒有 RabbitMQ 時的過渡做法**：同一個格式改送 MQTT `fab/mes/{來源}/lot-signal`，寄件者是 topic 第三段（沒有驗證，
   和原本 MQTT 的安全性相同），讓 `--rabbitmq off` 的展示仍然能 hold。階段 5 移除。
 - 各服務的結果事件（`fab/…/fdc` 等與 `fab.events`）照發，給儀表板與之後的服務看；MES 不再訂閱。
+
+### 階段 4 的進度
+
+已完成（Python）：
+
+- **R2R**：`r2r.rpc` 的 `recommendation.get`、`thread.reset`（只接受 `mes`、`dispatch`），和 HTTP 共用 `recommend`／`reset_thread`。
+- **派工**：有 `--amqp` 時 `FabClient` 改用 RPC 呼叫 MES（`lot.list`、`route.list`、`outbox.list`、`lot.track-in`）
+  與 R2R（`thread.reset`），不需要 MES 的 token。模擬機台照舊用 HTTP。
+
+還沒做（C#）：
+
+- C# 的 RPC client／server（EAP 與 MES 共用一份原始碼）。
+- **EAP** 處理 `eap.{equipmentId}.commands`（`lot.register`、`process.start|pause|resume`，只接受 `mes`）。
+- **MES**：outbox 與 track-in 改用 RPC 呼叫 EAP（`commandId` = `mes-outbox-{id}`，逾時當成暫時性錯誤重送）、
+  R2R 改用 RPC；處理 `mes.rpc`（上面派工用的四個 operation，只接受 `dispatch`）。
+- 在 C# 端完成之前，用 `--amqp` 啟動的派工呼叫不到 MES（`mes.rpc` 沒有人處理）。
+- 測試、契約文件、一鍵啟動與本機測試用的 RPC 命令列工具。
