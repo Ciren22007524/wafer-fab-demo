@@ -87,7 +87,8 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
 | `lot.list` | `{state?}` | 同 `GET /lots` |
 | `route.list` | `{}` | 同 `GET /routes` |
 | `outbox.list` | `{status?}` | 同 `GET /outbox` |
-| `lot.track-in` | `{lotId}` | 同 `POST /lots/{lotId}/track-in` |
+| `lot.prepare` | `{lotId, equipmentId}` | `{equipmentId}`，在指定 EAP 登記 FOUP 與配方 |
+| `lot.track-in` | `{lotId, equipmentId?}` | 同 `POST /lots/{lotId}/track-in` |
 
 MES 的業務拒絕回錯誤碼及 `detail: {status, reason}`；EAP 拒絕時為 `eap_rejected`，
 帶 `detail: {status, eap}`。
@@ -96,3 +97,7 @@ MES 用 `mes` 帳號呼叫 `eap.{equipmentId}.commands`：`lot.register` 攜帶 
 `POST /lots` 的內容，`process.start|pause|resume` 攜帶 `{lotId}`。
 EAP 成功回 `{hcack, reason}`，失敗回錯誤碼及 `detail: {status, hcack, reason}`。
 outbox 重送沿用 `mes-outbox-{id}`。
+
+
+雙機台模式下，派工從 lot 的 `eligibleEquipmentIds` 選擇機台。MES 在開工前持久化選擇，若開工結果不明，
+仍以同一台機台為重試目標。等候中的批次可透過 `lot.prepare` 對另一台符合資格的機台登記 FOUP。

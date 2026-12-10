@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -35,10 +36,16 @@ def exercise(client):
         raise RuntimeError(f"MES 履歷缺少：{sorted(missing)}")
 
 
-def exercise_dual(client):
+def exercise_dual(client, verify_shadow):
     lot = "LOT-E2E-DUAL"
-    client.create_lot(lot, "FOUP-E2E-DUAL", wafer_count=3)
+    client.create_lot(lot, "FOUP-E2E-DUAL", priority=1, wafer_count=3)
     client.configure_dispatch(enabled=True)
+    if verify_shadow:
+        client.wait("主機台開工", lambda: client.lot(lot)["state"] == "RUNNING")
+        client.configure_dispatch(enabled=False)
+        client.create_lot("LOT-E2E-PEER", "FOUP-E2E-PEER", wafer_count=3)
+        client.wait("首批等待下一站", lambda: client.lot(lot)["state"] == "WAITING" and client.lot(lot)["stepIndex"] == 1)
+        client.configure_dispatch(enabled=True)
     client.wait("批次完成兩站", lambda: client.lot(lot)["state"] == "COMPLETED", seconds=90)
     events = list(reversed(client.dispatch_decisions()))
     first_pm = next(i for i, event in enumerate(events)
@@ -47,14 +54,21 @@ def exercise_dual(client):
                   if event["kind"] == "DISPATCHED" and event["lotId"] == lot]
     if [tool for _, tool in dispatched] != ["ETCH-DEMO-01", "ETCH-DEMO-02"] or not dispatched[0][0] < first_pm < dispatched[1][0]:
         raise RuntimeError(f"批次未在主機台 PM 時改派：{events}")
+    if verify_shadow:
+        shadow = events[dispatched[1][0]].get("apsShadow", {})
+        if not shadow.get("suggestedLotId") or not shadow.get("solveMs", 0) > 0:
+            raise RuntimeError(f"第二台未記錄 APS 求解：{shadow}")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rabbitmq", choices=("docker", "external", "off"), default="docker")
     parser.add_argument("--dual-tools", action="store_true")
+    parser.add_argument("--aps-shadow", action="store_true")
     parser.add_argument("--skip-build", action="store_true")
     args = parser.parse_args(argv)
+    if args.aps_shadow and not args.dual_tools:
+        parser.error("--aps-shadow 搭配 --dual-tools 驗收")
     if args.dual_tools and args.rabbitmq == "off":
         parser.error("--dual-tools 需要 RabbitMQ")
     eap_port = 8095
@@ -73,11 +87,14 @@ def main(argv=None):
         ]
         if args.dual_tools:
             command.extend(("--dual-tools", "--pm-every", "1", "--pm-seconds", "30"))
+        if args.aps_shadow:
+            command.append("--aps-shadow")
         if args.skip_build:
             command.append("--skip-build")
         log_file = output / "launcher.log"
         with log_file.open("w", encoding="utf-8") as log:
-            launcher = subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+            launcher = subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
             client = FabClient(eap=f"http://127.0.0.1:{eap_port}", timeout=8, token=env["MES_SERVICE_TOKEN"],
                                dispatch_token=env["DISPATCH_SERVICE_TOKEN"])
             try:
@@ -87,10 +104,13 @@ def main(argv=None):
                     return "全部就緒" in log_file.read_text(encoding="utf-8")
 
                 client.wait("模擬廠就緒", ready, seconds=180)
-                (exercise_dual if args.dual_tools else exercise)(client)
+                if args.dual_tools:
+                    exercise_dual(client, args.aps_shadow)
+                else:
+                    exercise(client)
             except Exception:
                 print(log_file.read_text(encoding="utf-8"), file=sys.stderr)
-                for name in ("mes", "eap", "fdc"):
+                for name in ("mes", "eap", "fdc", "dispatch", "eap-02", "equipment-02"):
                     path = output / "logs" / f"{name}.log"
                     if path.exists():
                         print(f"--- {name} ---", *path.read_text(encoding="utf-8").splitlines()[-15:],
@@ -98,8 +118,18 @@ def main(argv=None):
                 raise
             finally:
                 if launcher.poll() is None:
-                    launcher.terminate()
-                launcher.wait(timeout=60)
+                    if os.name == "nt":
+                        launcher.send_signal(signal.CTRL_BREAK_EVENT)
+                    else:
+                        launcher.terminate()
+                try:
+                    launcher.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    launcher.kill()
+                    launcher.wait()
+                    raise
+    if args.aps_shadow:
+        print("APS 影子驗收通過：實際由 CR 選批，派工事件含 CP-SAT 建議與求解時間")
     print("雙機台驗收通過：主機台開始加工 → PM → 第二台加工 → 批次完成"
           if args.dual_tools else "整廠驗收通過：開工 → FDC hold → PAUSE → 解除 hold → RESUME")
 

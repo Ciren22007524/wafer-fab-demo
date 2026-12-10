@@ -118,4 +118,12 @@ poetry run pytest services/dashboard/tests
 - 操作：新批次建立 → 放 FOUP → track-in、下一站先取下 FOUP、不能開工的情況（批次不是 WAITING、有 hold、機台忙）不會 track-in、
   逾時、未知故障不呼叫機台、PM 清潔先清 chamber 再重設 R2R、建立批次帶優先順序與交期、派工設定。
 
-launcher 與畫面本身沒有自動化測試，以上面的實測驗證。
+CI 會啟動整廠服務，使用儀表板相同的 HTTP 操作驗證「開工 → FDC hold → PAUSE → 解除 hold → RESUME」。
+另一個情境驗證主機台 PM 時，第二台能接續同批的下一站，且派工事件包含 APS 影子結果。
+
+```sh
+poetry run python scripts/smoke_fab.py
+poetry run python scripts/smoke_fab.py --dual-tools --aps-shadow
+```
+
+第二條命令需要 APS 依賴。兩個情境都使用暫存 MES 資料庫和服務紀錄。

@@ -64,3 +64,11 @@
 派工用 `dispatch` 帳號，呼叫 [MES RPC](mes-api.md#rabbitmq-rpc派工) 的
 `lot.list`、`route.list`、`outbox.list`、`lot.track-in`，以及 [R2R RPC](r2r.md#rabbitmq-rpc)
 的 `thread.reset`。模擬機台的 FOUP 搬運與清潔仍用 HTTP。純 MQTT 展示模式則維持原先的 HTTP 呼叫。
+
+
+雙機台模式：`/config`、`/queue`、`/health` 增加 `tools`，每筆含 `equipmentId`、`state` 及該台的 PM 設定與倒數。
+`lot.prepare` 先在目標 EAP 登記批次，再搬入 FOUP。雙機台的 `lot.track-in` 帶 `equipmentId`；
+批次的 `eligibleEquipmentIds` 由 MES 提供。單台無法連線時發布 `TOOL_UNAVAILABLE`，另一台可繼續判斷。
+
+啟用 APS 影子且使用 CR 時，派工事件可帶 `apsShadow: {suggestedLotId, different, solveMs, status}`。
+`lotId` 仍是 CR 實際選中的批次。若影子端無法計算，以 `status` 標示。

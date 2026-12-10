@@ -178,6 +178,32 @@ poetry run pytest services/dispatch/tests
 
 ## 之後
 
-- 多台機台：同一站可以由一組機台做（tool group），派工同時決定「哪一批」和「哪一台」。
 - 批量（batch）機台、換配方的 setup 時間：同配方的批次連著做可以少換一次。
-- 把 hold 對週期的影響、PM 排在什麼時候最好，放進模擬比較。
+- 比較不同的 PM 排程與保養門檻。
+
+
+## 雙機台與 APS 影子模式
+
+```sh
+poetry run python -m pip install -r services/dispatch/requirements-aps.txt
+poetry run python scripts/fab.py --dual-tools --dispatch --pm-every 1 --aps-shadow
+```
+
+`--dual-tools` 使用 RabbitMQ。ETCH-DEMO-01 與 ETCH-DEMO-02 共用 MES 等待佇列，各自計算 PM 和重試冷卻。
+目前兩道蝕刻工序都可由兩台加工。等候中的批次可被派給任一台可用機台，開工後 MES 會記住實際機台，
+PAUSE／RESUME 都送往該台。儀表板顯示兩台機台各自的狀態、PM 倒數，以及最近的派工。
+
+`--aps-shadow` 搭配 CR 使用。實際選批沿用 CR，事件額外記錄 CP-SAT 建議批號、是否不同、求解毫秒數和回退狀態。
+CP-SAT 以當下這台機台為範圍、最多看 CR 前四批，求解期限 50 ms；雙機台仍各自產生影子建議。
+
+## 故障與 hold 模擬比較
+
+```sh
+poetry run python services/dispatch/simulate.py --aps --disruptions --runs 10 --lots 150
+```
+
+相同種子的到達、交期、加工時間與擾動計畫跨策略共用。預設每批每站有 5% 機率故障，
+當前機台加工延後 45 分鐘；有 8% 機率在站後 hold 90 分鐘，機台可先做其他批。
+最後一站的 hold 也算入完成時間。可用 `--fault-rate`、`--repair-minutes`、`--hold-rate`、
+`--hold-minutes` 調整。求解器不預知故障和 hold。CSV
+`output/dispatch-disruptions.csv` 保存指定負荷下基準與擾動的 P95 週期、急件準交率等比較資料。

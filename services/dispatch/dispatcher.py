@@ -257,11 +257,12 @@ class ToolGroupDispatcher:
     def tick(self):
         events = []
         for tool in self.tools:
+            previous_state = tool.equipment_state
             try:
                 events.extend(tool.tick())
             except FabError as error:
                 reason = str(error)
-                if tool.equipment_state != "UNAVAILABLE":
+                if previous_state != "UNAVAILABLE":
                     events.append(tool._event("TOOL_UNAVAILABLE", reason=reason))
                 tool.equipment_state = "UNAVAILABLE"
         self.recent.extendleft(events)
