@@ -1,6 +1,6 @@
 # ADR 0001：服務之間的訊息改用 RabbitMQ
 
-- 狀態：**已採用，尚未實作**（實作分階段進行，見[第 7 節](#7-分階段實作)）
+- 狀態：**已採用，實作中**：階段 1 完成（見[第 7 節](#7-分階段實作)）
 - 日期：2026-12-10
 - 取代：目前的 MQTT（Mosquitto／開發用 amqtt）與服務之間的 HTTP 指令
 
@@ -152,7 +152,9 @@ equipmentId 不可以含 `.`。
   對應表放在 MES 設定（例如 `fdc → FDC_OOC`、`yield → YIELD_PATTERN`、`r2r → R2R_OOS`）。
   加一個新服務 = 在 `definitions.json` 加帳號與權限、在 MES 設定加一行對應，**MES 程式碼不用改**。
 - 格式錯誤、不在對應表、找不到批次：MES 記錄後 ack（重送也一樣是錯的），不進 dead-letter。
-  資料庫錯誤等暫時性問題：nack 重送，超過 delivery-limit 進 `mes.lot-signals.dead`，由人處理。
+  資料庫錯誤等暫時性問題：nack 重送，第 5 次失敗進 `mes.lot-signals.dead`，由人處理。
+  （實測 RabbitMQ 4.4：nack 重新排隊不算進 quorum queue 的 `x-delivery-limit`，所以次數由 `fabbus.Consumer` 自己數，
+  見 [infra/rabbitmq/README.md](../../infra/rabbitmq/README.md#實測發現rabbitmq-44)；`x-delivery-limit` 只防消費者當掉。）
 
 ### 4.5 ③ 指令（RPC）
 
@@ -177,6 +179,9 @@ AMQP properties：`reply_to` = `amq.rabbitmq.reply-to`、`correlation_id` = `com
   MES 的 outbox 逾時後用**同一個 `commandId`** 重送；EAP 以 `commandId` 去重，重送的請求回覆第一次的結果。
 - **順序**：每個批次的指令仍由 outbox 依序送出（前一筆完成才送下一筆，PAUSE 一定在 RESUME 前）。
 - **呼叫方不在線**：direct reply-to 的回覆只送給還連著的呼叫方；呼叫方斷線就收不到，靠逾時重送與去重處理。
+- **檢查呼叫者**：回覆方需要預設 exchange（`amq.default`）的 write 權限（實測確認），而預設 exchange 能直接送進任何 queue，
+  繞過 `fab.rpc` 的 topic 權限。所以每個 RPC 服務都要用 AMQP `user_id`（broker 驗證過）檢查呼叫者：
+  EAP 只接受 `mes`、MES 的 `mes.rpc` 只接受 `dispatch`、R2R 接受 `mes` 與 `dispatch`。
 
 ### 4.6 上線狀態
 
@@ -204,7 +209,8 @@ RabbitMQ 有兩層權限：一般權限（對 exchange／queue 名稱的 configu
 
 （表中的 `｜` 是正規表示式的 `|`。configure 權限全部不給，拓樸只由 `definitions.json` 建立，
 儀表板與 MCP 的 exclusive queue 例外，要給 `^amq\.gen-` 的 configure。
-RPC 回覆走 direct reply-to，回覆方需要哪些權限要在階段 4 實作時確認。）
+RPC 回覆經預設 exchange，所以 eap、r2r、mes 另外有 `amq.default` 的 write（4.5 的「檢查呼叫者」）。
+實際設定以 [infra/rabbitmq/build_definitions.py](../../infra/rabbitmq/build_definitions.py) 為準。）
 
 ### 4.8 對外介面：儀表板與 MCP server
 
@@ -240,7 +246,7 @@ RPC 回覆走 direct reply-to，回覆方需要哪些權限要在階段 4 實作
 - 改動範圍大：EAP、MES（C#），FDC、良率、R2R、派工、儀表板（Python），一鍵啟動、契約、CI 都要改。
 - 本機需要 RabbitMQ server：Windows 要安裝 Erlang ＋ RabbitMQ，或用 Docker（`rabbitmq:4-management`）。目前的開發用 broker 是 Python 程式，不用另外安裝。
 - 測試需要真的 broker：目前測試在程式內起 MQTT broker（amqtt、MQTTnet）。
-  改成：邏輯用假的匯流排做單元測試；和 broker 有關的整合測試在 CI 用 GitHub Actions 的 service container 跑 RabbitMQ，本機沒有 broker 時略過。
+  改成：邏輯用假的匯流排做單元測試；和 broker 有關的整合測試在 CI 用 `docker run` 啟動 RabbitMQ（service container 在 checkout 之前啟動，掛不到 repo 裡的設定檔），本機沒有 broker 時略過。
 - Python 客戶端用 pika：連線不是執行緒安全的，每個執行緒自己的連線，或用 `add_callback_threadsafe` 交回連線所屬的執行緒。
 - 沒有重播：quorum queue 被 ack 的訊息就刪了。需要重新計算時用各服務的 JSONL 紀錄；真的需要時再評估 RabbitMQ Streams 或 Kafka。
 
@@ -255,7 +261,7 @@ RPC 回覆走 direct reply-to，回覆方需要哪些權限要在階段 4 實作
 
 | 階段 | 內容 | 過渡做法 |
 | --- | --- | --- |
-| 1. 基礎 | `infra/rabbitmq/definitions.json`；一鍵啟動腳本啟動或連到 RabbitMQ；CI 加 RabbitMQ service container；Python 與 C# 共用的小型匯流排封裝（發布確認、手動 ack、心跳、RPC） | MQTT 照舊運作 |
+| 1. 基礎 ✅ | `infra/rabbitmq/`（拓樸產生器與 definitions.json）；一鍵啟動腳本用 Docker 啟動 RabbitMQ；CI 啟動 RabbitMQ 跑整合測試；Python 匯流排封裝 `services/common/fabbus.py`（發布確認、手動 ack、dead-letter、心跳、RPC） | MQTT 照舊運作。C# 的封裝移到階段 2 和 EAP 一起做（要用 CI 驗證） |
 | 2. ① 事件 | EAP 改發 `fab.events`；FDC、良率、R2R、MES、儀表板改收 queue；心跳取代 retained 狀態 | EAP 這一階段**同時**發 MQTT 與 RabbitMQ，消費者可以一個一個搬 |
 | 3. ② 批次訊號 | MES 收 `mes.lot-signals`（通用格式＋來源對應表）；FDC、良率、R2R 改送批次訊號；摘要移到各服務 | 移除 MES 的 `fdc`／`yield`／`r2r` topic 處理 |
 | 4. ③ 指令 | MES → EAP、MES → R2R、派工 → MES／R2R 改 RPC | 機器之間的 HTTP 指令移除，給人用的 HTTP 保留 |

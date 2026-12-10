@@ -1,0 +1,596 @@
+{
+  "users": [
+    {
+      "name": "fab-admin",
+      "password_hash": "H8qpl5zKSWzr1OA3IIYhsdmr+4GXTCrlKjP1AIjBLJtFDstj",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": [
+        "administrator"
+      ]
+    },
+    {
+      "name": "eap",
+      "password_hash": "eSMdo0N3gVCxgmQJz3s6/0bfJwLH5zaaYi8lBIUaEFW79wfl",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "fdc",
+      "password_hash": "2jCLq6/z9Kmuk+wW1sjrbYhqzkWQG+EgvgCu4G2o5gnR0Xtt",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "yield",
+      "password_hash": "MHabIJsvpuZdgwVpUzX2cVXeWt0n6uF6HzJYeIeTw8k7ck1T",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "r2r",
+      "password_hash": "ze3yDMyjSBKZTT4TQm6eLTFXCa+wGE+9B1yEZirPo6PUAsRG",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "mes",
+      "password_hash": "58+6eQ2I9PjqyFGnNMXXnfCDOAasd5ZrgXme1R1uQ6kMGGda",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "dispatch",
+      "password_hash": "USTMX0xRGaBqFcKSLJDpTSRfkFGmviuxlXkM+Iaew2LW5zsp",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "dashboard",
+      "password_hash": "YYypKrzPHboLZ9DVinYhu5z7pLoAe21AE0BR2x96iBgE/Wnb",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "mcp",
+      "password_hash": "UlfgmaMTb6n1TOEJlDwak/pLHN/f7hWje61pfNMnRT6xut81",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    }
+  ],
+  "vhosts": [
+    {
+      "name": "/fab"
+    }
+  ],
+  "permissions": [
+    {
+      "user": "fab-admin",
+      "vhost": "/fab",
+      "configure": ".*",
+      "write": ".*",
+      "read": ".*"
+    },
+    {
+      "user": "eap",
+      "vhost": "/fab",
+      "configure": "^$",
+      "write": "^(fab\\.events|fab\\.status|amq\\.default)$",
+      "read": "^eap\\..*\\.commands$"
+    },
+    {
+      "user": "fdc",
+      "vhost": "/fab",
+      "configure": "^$",
+      "write": "^(fab\\.events|fab\\.status|mes\\.requests)$",
+      "read": "^fdc\\..*"
+    },
+    {
+      "user": "yield",
+      "vhost": "/fab",
+      "configure": "^$",
+      "write": "^(fab\\.events|fab\\.status|mes\\.requests)$",
+      "read": "^yield\\..*"
+    },
+    {
+      "user": "r2r",
+      "vhost": "/fab",
+      "configure": "^$",
+      "write": "^(fab\\.events|fab\\.status|mes\\.requests|amq\\.default)$",
+      "read": "^r2r\\..*"
+    },
+    {
+      "user": "mes",
+      "vhost": "/fab",
+      "configure": "^$",
+      "write": "^(fab\\.status|fab\\.rpc|amq\\.default)$",
+      "read": "^mes\\..*"
+    },
+    {
+      "user": "dispatch",
+      "vhost": "/fab",
+      "configure": "^$",
+      "write": "^(fab\\.events|fab\\.status|fab\\.rpc)$",
+      "read": "^$"
+    },
+    {
+      "user": "dashboard",
+      "vhost": "/fab",
+      "configure": "^amq\\.gen-.*",
+      "write": "^amq\\.gen-.*",
+      "read": "^(amq\\.gen-.*|fab\\.events|fab\\.status)$"
+    },
+    {
+      "user": "mcp",
+      "vhost": "/fab",
+      "configure": "^amq\\.gen-.*",
+      "write": "^amq\\.gen-.*",
+      "read": "^(amq\\.gen-.*|fab\\.events|fab\\.status)$"
+    }
+  ],
+  "topic_permissions": [
+    {
+      "user": "eap",
+      "vhost": "/fab",
+      "exchange": "fab.events",
+      "write": "^eap\\.",
+      "read": "^$"
+    },
+    {
+      "user": "eap",
+      "vhost": "/fab",
+      "exchange": "fab.status",
+      "write": "^eap$",
+      "read": "^$"
+    },
+    {
+      "user": "fdc",
+      "vhost": "/fab",
+      "exchange": "fab.events",
+      "write": "^fdc\\.",
+      "read": "^$"
+    },
+    {
+      "user": "fdc",
+      "vhost": "/fab",
+      "exchange": "fab.status",
+      "write": "^fdc$",
+      "read": "^$"
+    },
+    {
+      "user": "fdc",
+      "vhost": "/fab",
+      "exchange": "mes.requests",
+      "write": "^lot-signal\\.fdc$",
+      "read": "^$"
+    },
+    {
+      "user": "yield",
+      "vhost": "/fab",
+      "exchange": "fab.events",
+      "write": "^yield\\.",
+      "read": "^$"
+    },
+    {
+      "user": "yield",
+      "vhost": "/fab",
+      "exchange": "fab.status",
+      "write": "^yield$",
+      "read": "^$"
+    },
+    {
+      "user": "yield",
+      "vhost": "/fab",
+      "exchange": "mes.requests",
+      "write": "^lot-signal\\.yield$",
+      "read": "^$"
+    },
+    {
+      "user": "r2r",
+      "vhost": "/fab",
+      "exchange": "fab.events",
+      "write": "^r2r\\.",
+      "read": "^$"
+    },
+    {
+      "user": "r2r",
+      "vhost": "/fab",
+      "exchange": "fab.status",
+      "write": "^r2r$",
+      "read": "^$"
+    },
+    {
+      "user": "r2r",
+      "vhost": "/fab",
+      "exchange": "mes.requests",
+      "write": "^lot-signal\\.r2r$",
+      "read": "^$"
+    },
+    {
+      "user": "mes",
+      "vhost": "/fab",
+      "exchange": "fab.status",
+      "write": "^mes$",
+      "read": "^$"
+    },
+    {
+      "user": "mes",
+      "vhost": "/fab",
+      "exchange": "fab.rpc",
+      "write": "^(eap\\..*\\.commands|r2r\\.rpc)$",
+      "read": "^$"
+    },
+    {
+      "user": "dispatch",
+      "vhost": "/fab",
+      "exchange": "fab.events",
+      "write": "^dispatch\\.",
+      "read": "^$"
+    },
+    {
+      "user": "dispatch",
+      "vhost": "/fab",
+      "exchange": "fab.status",
+      "write": "^dispatch$",
+      "read": "^$"
+    },
+    {
+      "user": "dispatch",
+      "vhost": "/fab",
+      "exchange": "fab.rpc",
+      "write": "^(mes\\.rpc|r2r\\.rpc)$",
+      "read": "^$"
+    },
+    {
+      "user": "dashboard",
+      "vhost": "/fab",
+      "exchange": "fab.events",
+      "write": "^$",
+      "read": ".*"
+    },
+    {
+      "user": "dashboard",
+      "vhost": "/fab",
+      "exchange": "fab.status",
+      "write": "^$",
+      "read": ".*"
+    },
+    {
+      "user": "mcp",
+      "vhost": "/fab",
+      "exchange": "fab.events",
+      "write": "^$",
+      "read": ".*"
+    },
+    {
+      "user": "mcp",
+      "vhost": "/fab",
+      "exchange": "fab.status",
+      "write": "^$",
+      "read": ".*"
+    }
+  ],
+  "parameters": [],
+  "policies": [],
+  "exchanges": [
+    {
+      "name": "fab.events",
+      "vhost": "/fab",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {
+        "alternate-exchange": "fab.unrouted"
+      }
+    },
+    {
+      "name": "fab.unrouted",
+      "vhost": "/fab",
+      "type": "fanout",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "mes.requests",
+      "vhost": "/fab",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "fab.rpc",
+      "vhost": "/fab",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "fab.status",
+      "vhost": "/fab",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "fab.dead",
+      "vhost": "/fab",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "queues": [
+    {
+      "name": "fdc.eap-events",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum",
+        "x-delivery-limit": 5,
+        "x-dead-letter-exchange": "fab.dead",
+        "x-dead-letter-routing-key": "fdc.eap-events",
+        "x-single-active-consumer": true
+      }
+    },
+    {
+      "name": "fdc.eap-events.dead",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "yield.eap-events",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum",
+        "x-delivery-limit": 5,
+        "x-dead-letter-exchange": "fab.dead",
+        "x-dead-letter-routing-key": "yield.eap-events",
+        "x-single-active-consumer": true
+      }
+    },
+    {
+      "name": "yield.eap-events.dead",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "r2r.eap-events",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum",
+        "x-delivery-limit": 5,
+        "x-dead-letter-exchange": "fab.dead",
+        "x-dead-letter-routing-key": "r2r.eap-events",
+        "x-single-active-consumer": true
+      }
+    },
+    {
+      "name": "r2r.eap-events.dead",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "mes.eap-events",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum",
+        "x-delivery-limit": 5,
+        "x-dead-letter-exchange": "fab.dead",
+        "x-dead-letter-routing-key": "mes.eap-events",
+        "x-single-active-consumer": true
+      }
+    },
+    {
+      "name": "mes.eap-events.dead",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "mes.lot-signals",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum",
+        "x-delivery-limit": 5,
+        "x-dead-letter-exchange": "fab.dead",
+        "x-dead-letter-routing-key": "mes.lot-signals",
+        "x-single-active-consumer": true
+      }
+    },
+    {
+      "name": "mes.lot-signals.dead",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "eap.ETCH-DEMO-01.commands",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "r2r.rpc",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "mes.rpc",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "fab.unrouted",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum",
+        "x-max-length": 10000,
+        "x-overflow": "drop-head"
+      }
+    }
+  ],
+  "bindings": [
+    {
+      "source": "fab.events",
+      "vhost": "/fab",
+      "destination": "fdc.eap-events",
+      "destination_type": "queue",
+      "routing_key": "eap.#",
+      "arguments": {}
+    },
+    {
+      "source": "fab.dead",
+      "vhost": "/fab",
+      "destination": "fdc.eap-events.dead",
+      "destination_type": "queue",
+      "routing_key": "fdc.eap-events",
+      "arguments": {}
+    },
+    {
+      "source": "fab.events",
+      "vhost": "/fab",
+      "destination": "yield.eap-events",
+      "destination_type": "queue",
+      "routing_key": "eap.#",
+      "arguments": {}
+    },
+    {
+      "source": "fab.dead",
+      "vhost": "/fab",
+      "destination": "yield.eap-events.dead",
+      "destination_type": "queue",
+      "routing_key": "yield.eap-events",
+      "arguments": {}
+    },
+    {
+      "source": "fab.events",
+      "vhost": "/fab",
+      "destination": "r2r.eap-events",
+      "destination_type": "queue",
+      "routing_key": "eap.#",
+      "arguments": {}
+    },
+    {
+      "source": "fab.dead",
+      "vhost": "/fab",
+      "destination": "r2r.eap-events.dead",
+      "destination_type": "queue",
+      "routing_key": "r2r.eap-events",
+      "arguments": {}
+    },
+    {
+      "source": "fab.events",
+      "vhost": "/fab",
+      "destination": "mes.eap-events",
+      "destination_type": "queue",
+      "routing_key": "eap.#",
+      "arguments": {}
+    },
+    {
+      "source": "fab.dead",
+      "vhost": "/fab",
+      "destination": "mes.eap-events.dead",
+      "destination_type": "queue",
+      "routing_key": "mes.eap-events",
+      "arguments": {}
+    },
+    {
+      "source": "mes.requests",
+      "vhost": "/fab",
+      "destination": "mes.lot-signals",
+      "destination_type": "queue",
+      "routing_key": "lot-signal.*",
+      "arguments": {}
+    },
+    {
+      "source": "fab.dead",
+      "vhost": "/fab",
+      "destination": "mes.lot-signals.dead",
+      "destination_type": "queue",
+      "routing_key": "mes.lot-signals",
+      "arguments": {}
+    },
+    {
+      "source": "fab.rpc",
+      "vhost": "/fab",
+      "destination": "eap.ETCH-DEMO-01.commands",
+      "destination_type": "queue",
+      "routing_key": "eap.ETCH-DEMO-01.commands",
+      "arguments": {}
+    },
+    {
+      "source": "fab.rpc",
+      "vhost": "/fab",
+      "destination": "r2r.rpc",
+      "destination_type": "queue",
+      "routing_key": "r2r.rpc",
+      "arguments": {}
+    },
+    {
+      "source": "fab.rpc",
+      "vhost": "/fab",
+      "destination": "mes.rpc",
+      "destination_type": "queue",
+      "routing_key": "mes.rpc",
+      "arguments": {}
+    },
+    {
+      "source": "fab.unrouted",
+      "vhost": "/fab",
+      "destination": "fab.unrouted",
+      "destination_type": "queue",
+      "routing_key": "",
+      "arguments": {}
+    }
+  ]
+}

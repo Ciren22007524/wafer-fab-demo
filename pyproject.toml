@@ -15,12 +15,15 @@ dependencies = [
     "torch (>=2.11.0,<3.0.0)",
     "scikit-learn (>=1.9.1,<2.0.0)",
     "paho-mqtt (>=2.1,<3.0)",
+    "pika (>=1.3.2,<2.0.0)",
     "scipy (>=1.18.1,<2.0.0)",
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["services/fdc/tests", "services/analytics/tests", "services/dashboard/tests", "services/r2r/tests", "services/dispatch/tests"]
-pythonpath = ["services/fdc", "services/analytics", "services/defect-inspection", "services/dashboard", "services/r2r", "services/dispatch"]
+testpaths = ["services/common/tests", "services/fdc/tests", "services/analytics/tests", "services/dashboard/tests", "services/r2r/tests", "services/dispatch/tests"]
+pythonpath = ["services/common", "services/fdc", "services/analytics", "services/defect-inspection", "services/dashboard", "services/r2r", "services/dispatch"]
+# pika 1.5 把 BlockingConnection 標成棄用（2.0 移除）；fabbus 暫時沿用，理由見 services/common/fabbus.py
+filterwarnings = ["ignore:BlockingConnection is deprecated:DeprecationWarning"]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]

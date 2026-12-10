@@ -35,11 +35,28 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      # 匯流排的整合測試（services/common/tests）要一個載入 definitions.json 的 RabbitMQ
+      - name: Start RabbitMQ
+        run: |
+          docker run -d --name fab-rabbitmq -p 127.0.0.1:5672:5672 \
+            -v "$PWD/infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-fab.conf:ro" \
+            -v "$PWD/infra/rabbitmq/docker.conf:/etc/rabbitmq/conf.d/30-definitions.conf:ro" \
+            -v "$PWD/infra/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro" \
+            rabbitmq:4-management
       # 測試不需要 PyTorch 與資料集（PyTorch 只在載入 CNN 模型時才 import）
       - name: Install
         run: >
           pip install "pandas>=3.1.2,<4" "numpy>=2.5.5,<3" "matplotlib>=3.11.2,<4"
           "scikit-learn>=1.9.1,<2" "scipy>=1.18.1,<2" "paho-mqtt>=2.1,<3" "pillow>=13,<14"
-          "pytest>=9.2,<10" "amqtt>=0.12.2,<0.13"
+          "pytest>=9.2,<10" "amqtt>=0.12.2,<0.13" "pika>=1.3.2,<2"
+      - name: RabbitMQ definitions up to date
+        run: python infra/rabbitmq/build_definitions.py --check
+      # 用 AMQP 登入判斷就緒（帳號來自 definitions.json，登得進去表示也載入完成）。
+      # 不要用 docker exec rabbitmq-diagnostics：它以 root 執行，可能比 broker 先建立 .erlang.cookie，broker 就讀不到而啟動失敗。
+      - name: Wait for RabbitMQ
+        run: |
+          python infra/rabbitmq/wait_ready.py --timeout 120 || { docker logs fab-rabbitmq | tail -50; exit 1; }
       - name: Test
+        env:
+          FAB_AMQP_REQUIRED: "1"   # 連不上 RabbitMQ 時讓匯流排測試失敗，不是略過
         run: pytest

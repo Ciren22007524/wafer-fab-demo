@@ -1,6 +1,9 @@
 """一鍵啟動整座模擬晶圓廠：broker、模擬機台、EAP、FDC、良率監控、R2R、MES、派工、儀表板（9 個服務）。
 
-    poetry run python scripts/fab.py [--fresh] [--no-dashboard] [--tick-ms 300] [--baseline 8]
+    poetry run python scripts/fab.py [--fresh] [--no-dashboard] [--tick-ms 300] [--baseline 8] [--rabbitmq auto]
+
+RabbitMQ（docs/adr/0001-rabbitmq-message-bus.md）搬遷中：目前服務之間仍走 MQTT；--rabbitmq 決定要不要一起啟動 RabbitMQ
+（auto：有 Docker 就用 Docker 啟動；docker：一定要；external：連到已經載入 infra/rabbitmq/definitions.json 的 broker；off：不用）。
 
 依序啟動，每個服務就緒（HTTP health、MQTT 上線狀態）才啟動下一個；任何一個沒起來或中途結束就全部停掉。
 Ctrl+C 依相反順序停止。各服務的輸出寫到 output/fab/logs/{服務}.log。
@@ -26,6 +29,10 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output" / "fab"
 LOGS = OUT / "logs"
 BROKER_PORT = 1883
+AMQP_PORT, AMQP_MANAGEMENT_PORT = 5672, 15672
+RABBITMQ_IMAGE = "rabbitmq:4-management"
+RABBITMQ_CONTAINER = "fab-rabbitmq"
+RABBITMQ_DIR = ROOT / "infra" / "rabbitmq"
 DEMO_TOKENS = {
     "EAP_SERVICE_TOKEN": "demo-token-at-least-32-characters-long",
     "MES_SERVICE_TOKEN": "mes-demo-token-at-least-32-characters",
@@ -173,6 +180,65 @@ def tail(path, lines=15):
         return ""
 
 
+# ---------- RabbitMQ ----------
+
+def docker_available():
+    if shutil.which("docker") is None:
+        return False
+    return subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+
+
+def amqp_ready():
+    """用只看的帳號登入 /fab：連得上表示 broker 起來了、definitions.json 也載入了（帳號存在）。"""
+    if not port_open(AMQP_PORT):
+        return False
+    sys.path.insert(0, str(RABBITMQ_DIR))
+    from wait_ready import ready
+    return ready("127.0.0.1", AMQP_PORT)
+
+
+def rabbitmq_service():
+    """前景執行 `docker run --rm`：launcher 停止時 docker 把訊號轉給容器，容器結束後自動刪除。
+    資料不保留（每次啟動都是乾淨的 broker，拓樸由 definitions.json 重建）。"""
+    mounts = [(RABBITMQ_DIR / "rabbitmq.conf", "/etc/rabbitmq/conf.d/20-fab.conf"),
+              (RABBITMQ_DIR / "docker.conf", "/etc/rabbitmq/conf.d/30-definitions.conf"),
+              (RABBITMQ_DIR / "definitions.json", "/etc/rabbitmq/definitions.json")]
+    command = ["docker", "run", "--rm", "--name", RABBITMQ_CONTAINER,
+               "-p", f"127.0.0.1:{AMQP_PORT}:5672", "-p", f"127.0.0.1:{AMQP_MANAGEMENT_PORT}:15672"]
+    for source, target in mounts:
+        command += ["-v", f"{source}:{target}:ro"]
+    return Service("rabbitmq", command + [RABBITMQ_IMAGE], amqp_ready, ports=[AMQP_PORT, AMQP_MANAGEMENT_PORT],
+                   url=f"http://127.0.0.1:{AMQP_MANAGEMENT_PORT}（fab-admin / fab-admin-demo-password）", timeout=120)
+
+
+def resolve_rabbitmq(mode):
+    """回傳實際的模式：docker、external 或 off。"""
+    if mode == "auto":
+        if docker_available():
+            return "docker"
+        print("  沒有可用的 Docker，不啟動 RabbitMQ（搬遷完成前服務還不需要它；要用請見 infra/rabbitmq/README.md）")
+        return "off"
+    if mode == "docker" and not docker_available():
+        raise SystemExit("--rabbitmq docker：找不到 docker 或 Docker 沒有在執行")
+    return mode
+
+
+def prepare_rabbitmq(mode):
+    if mode == "external":
+        if not amqp_ready():
+            raise SystemExit(f"--rabbitmq external：127.0.0.1:{AMQP_PORT} 的 /fab 登入不了"
+                             "（broker 沒在跑，或還沒匯入 infra/rabbitmq/definitions.json）")
+        print(f"  使用外部 RabbitMQ：amqp://127.0.0.1:{AMQP_PORT}/%2Ffab")
+    if mode != "docker":
+        return
+    # 上次沒有正常結束留下的容器（例如 launcher 被強制結束）
+    subprocess.run(["docker", "rm", "-f", RABBITMQ_CONTAINER], capture_output=True)
+    if subprocess.run(["docker", "image", "inspect", RABBITMQ_IMAGE], capture_output=True).returncode != 0:
+        print(f"  docker pull {RABBITMQ_IMAGE}")
+        if subprocess.run(["docker", "pull", RABBITMQ_IMAGE]).returncode != 0:
+            raise SystemExit(f"無法下載 {RABBITMQ_IMAGE}")
+
+
 def build_dotnet():
     for project in ("services/eap/Eap.sln", "services/mes/Mes.slnx"):
         print(f"  dotnet build {project}")
@@ -187,7 +253,8 @@ def services(args, status):
     dotnet = ["dotnet", "run", "--no-build", "--project"]
     broker = f"localhost:{BROKER_PORT}"
     model = ROOT / "output" / "wafer_cnn.pt"
-    listed = [
+    rabbitmq = [rabbitmq_service()] if args.rabbitmq == "docker" else []
+    listed = rabbitmq + [
         Service("broker", [py, "services/fdc/dev_broker.py", "--port", str(BROKER_PORT)],
                 lambda: port_open(BROKER_PORT), ports=[BROKER_PORT], url=f"mqtt://127.0.0.1:{BROKER_PORT}"),
         Service("equipment", dotnet + ["services/eap/src/Equipment.Simulator", "--", "--tick-ms", str(args.tick_ms)],
@@ -238,6 +305,8 @@ def main(argv=None):
     parser.add_argument("--dispatch", action="store_true", help="啟動時就打開自動派工（預設關閉，可在儀表板打開）")
     parser.add_argument("--pm-every", type=int, default=6, help="自動派工時每幾批做一次 PM，0 = 不排")
     parser.add_argument("--pm-seconds", type=float, default=30, help="PM 停機秒數")
+    parser.add_argument("--rabbitmq", choices=["auto", "docker", "external", "off"], default="auto",
+                        help="RabbitMQ：auto＝有 Docker 就用 Docker 啟動；external＝連到已經在跑的 broker；off＝不用")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True, errors="replace")  # 導到檔案時即時輸出；主控台編碼不支援的符號不讓它當掉
     job = kill_children_with_me()  # noqa: F841（handle 要活到 launcher 結束）
@@ -260,6 +329,8 @@ def main(argv=None):
         env.setdefault(name, value)
 
     print("建置")
+    args.rabbitmq = resolve_rabbitmq(args.rabbitmq)
+    prepare_rabbitmq(args.rabbitmq)
     if not args.skip_build:
         build_dotnet()
 

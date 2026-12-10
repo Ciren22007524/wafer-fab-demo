@@ -179,6 +179,7 @@ poetry run python services/fdc/lam_etch.py
 | `services/` | 各模組 |
 | `contracts/` | 服務之間的 MQTT／HTTP 契約 |
 | `docs/` | [架構與新增服務指南](docs/architecture.md) |
+| `infra/` | [RabbitMQ](infra/rabbitmq/README.md) 拓樸與帳號（搬遷中，見 [ADR 0001](docs/adr/0001-rabbitmq-message-bus.md)） |
 
 ## 授權
 
