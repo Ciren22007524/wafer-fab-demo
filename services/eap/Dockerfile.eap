@@ -1,6 +1,6 @@
 # 從 repo 根目錄建置：docker build -f services/eap/Dockerfile.eap .
-# EAP：HSMS Active 連線機台、MQTT 發布事件、指令 HTTP :8085。
-# 連到同一個容器網路裡名為 equipment（模擬機台）與 mosquitto 的主機；指令 API 不要對外開放。
+# EAP：HSMS Active 連線機台、RabbitMQ 發布事件、指令 HTTP :8085。
+# 連到同一個容器網路裡名為 equipment（模擬機台）的主機，執行時帶 --amqp；指令 API 不要對外開放。
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY services/common/dotnet /common/dotnet
@@ -12,4 +12,4 @@ WORKDIR /app
 COPY --from=build /out .
 USER app
 EXPOSE 8085
-ENTRYPOINT ["dotnet", "Eap.Host.dll", "--host", "equipment", "--port", "5000", "--mqtt", "mosquitto:1883", "--command-url", "http://0.0.0.0:8085"]
+ENTRYPOINT ["dotnet", "Eap.Host.dll", "--host", "equipment", "--port", "5000", "--command-url", "http://0.0.0.0:8085"]

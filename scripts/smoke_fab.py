@@ -62,17 +62,15 @@ def exercise_dual(client, verify_shadow):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rabbitmq", choices=("docker", "external", "off"), default="docker")
+    parser.add_argument("--rabbitmq", choices=("docker", "external"), default="docker")
     parser.add_argument("--dual-tools", action="store_true")
     parser.add_argument("--aps-shadow", action="store_true")
     parser.add_argument("--skip-build", action="store_true")
     args = parser.parse_args(argv)
     if args.aps_shadow and not args.dual_tools:
         parser.error("--aps-shadow 搭配 --dual-tools 驗收")
-    if args.dual_tools and args.rabbitmq == "off":
-        parser.error("--dual-tools 需要 RabbitMQ")
     eap_port = 8095
-    ports = [1883, 5000, 8084, 8086, 8087, 8088, eap_port]
+    ports = [5000, 8084, 8086, 8087, 8088, eap_port]
     if args.dual_tools:
         ports.extend((5001, 8096, 8097))
     for port in ports:

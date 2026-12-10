@@ -1,11 +1,11 @@
-# R2R 契約（HTTP 與 MQTT）
+# R2R 契約（HTTP 與 RabbitMQ）
 
 R2R 服務（`services/r2r/r2r_service.py`）訂閱 EAP 的 `METROLOGY` 事件（[eap-events.md](eap-events.md)），
 用 EWMA 估計每個「機台 × chamber × 配方」的偏差。MES track-in 前用 HTTP 問下一批的配方參數，
 超出規格時發布帶 `HOLD_LOT` 的事件給 MES。所有機台、批號、片號與數值都是展示資料。
 
 ```text
-機台 ──METROLOGY（深度、實際蝕刻時間）──▶ EAP ──MQTT──▶ R2R（EWMA 更新）
+機台 ──METROLOGY（深度、實際蝕刻時間）──▶ EAP ──RabbitMQ──▶ R2R（EWMA 更新）
 MES track-in ──POST /recommendations──▶ R2R ──{PM1.EtchTimeS, PM2.EtchTimeS}──▶ MES
 MES ──POST /lots（recipeParameters）──▶ EAP ──S16F11 PRRECIPEMETHOD=2──▶ 機台
 R2R ──R2R_ALARM（HOLD_LOT）的批次訊號（lot-signals.md）──▶ MES：R2R_OOS hold → EAP PAUSE
@@ -56,14 +56,12 @@ PM 清潔、換零件之後要呼叫，不然控制器會用舊的偏差補償�
 
 ### `GET /health`
 
-`{"service":"r2r","mqtt":true,"metrology":100,"ignored":100,"rejected":0,"alarms":0,"recommendations":4}`
+`{"service":"r2r","amqp":true,"rpc":true,"metrology":100,"ignored":100,"rejected":0,"alarms":0,"recommendations":4}`
 
-## MQTT
+## RabbitMQ 事件
 
-| Topic | QoS | retained | 內容 |
-| --- | --- | --- | --- |
-| `fab/{area}/{equipmentId}/r2r` | 1 | 否 | R2R 事件，一則訊息一筆 JSON |
-| `fab/r2r/status` | 1 | 是 | `{"state":"ONLINE"｜"OFFLINE","service":"r2r","at":"…"}`，異常斷線時由 Last Will 代發 `OFFLINE` |
+從 queue `r2r.eap-events` 收機台量測，R2R 結果發布到 `fab.events` 的 `r2r.{area}.{equipmentId}`。
+心跳發布到 `fab.status` 的 `r2r`，需要 MES 處理的資料另外發布為[批次訊號](lot-signals.md)。
 
 ### 事件格式
 

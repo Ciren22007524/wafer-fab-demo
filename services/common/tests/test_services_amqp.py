@@ -1,7 +1,7 @@
 # ruff: noqa: F811
-"""整合測試：Python 服務接上 RabbitMQ（階段 2，docs/adr/0001-rabbitmq-message-bus.md）。
+"""整合測試：Python 服務接上 RabbitMQ（docs/adr/0001-rabbitmq-message-bus.md）。
 
-EAP 用 fabbus.Publisher 模擬；MQTT 用 amqtt（MES 還從 MQTT 收結果，服務仍然兩邊都發）。
+EAP 用 fabbus.Publisher 模擬。
 沒有 RabbitMQ 時整個檔案略過（FAB_AMQP_REQUIRED=1 時改成失敗），和 test_fabbus.py 相同。
 """
 import json
@@ -56,14 +56,6 @@ def collect_until(channel, queue_name, predicate, timeout=10.0):
 
 
 @pytest.fixture
-def mqtt_port():
-    from dev_broker import BackgroundBroker
-    port = free_port()
-    with BackgroundBroker(port):
-        yield port
-
-
-@pytest.fixture
 def eap(closing):
     publisher = fabbus.Publisher(url("eap"), "test-eap")
     closing(publisher)
@@ -109,12 +101,12 @@ def test_service_bus_drops_events_not_from_eap(admin, closing):
     assert received == [] and admin.queue_declare("fdc.eap-events.dead", passive=True).method.message_count == 0
 
 
-def test_fdc_service_over_rabbitmq(mqtt_port, admin, closing, eap, tmp_path):
+def test_fdc_service_over_rabbitmq(admin, closing, eap, tmp_path):
     from engine import FdcEngine
     from fdc_service import FdcService
     out = watch(admin, "fdc.#")
-    service = FdcService("127.0.0.1", mqtt_port, FdcEngine(baseline=5), tmp_path / "fdc.jsonl",
-                         client_id=f"fdc-{mqtt_port}", echo=lambda _: None, amqp=url("fdc"))
+    service = FdcService(url("fdc"), FdcEngine(baseline=5), tmp_path / "fdc.jsonl",
+                         echo=lambda _: None)
     service.start()
     closing(service)
     until(lambda: service.bus.connected)
@@ -136,12 +128,12 @@ def test_fdc_service_over_rabbitmq(mqtt_port, admin, closing, eap, tmp_path):
     assert signal["summary"].startswith("PM1 ") and "BEYOND_3_SIGMA" in signal["summary"]
 
 
-def test_r2r_service_over_rabbitmq(mqtt_port, admin, closing, eap, tmp_path):
+def test_r2r_service_over_rabbitmq(admin, closing, eap, tmp_path):
     from controller import R2rEngine
     from r2r_service import R2rService
     out = watch(admin, "r2r.etch.#")
-    service = R2rService("127.0.0.1", mqtt_port, R2rEngine(state_file=tmp_path / "state.json"), TOKEN,
-                         ("127.0.0.1", free_port()), client_id=f"r2r-{mqtt_port}", echo=lambda _: None, amqp=url("r2r"))
+    service = R2rService(url("r2r"), R2rEngine(state_file=tmp_path / "state.json"), TOKEN,
+                         ("127.0.0.1", free_port()), echo=lambda _: None)
     service.start()
     closing(service)
     until(lambda: service.bus.connected)
@@ -160,7 +152,7 @@ def test_r2r_service_over_rabbitmq(mqtt_port, admin, closing, eap, tmp_path):
     assert admin.queue_declare("mes.lot-signals", passive=True).method.message_count == 0
 
 
-def test_dispatch_service_publishes_to_rabbitmq(mqtt_port, admin, closing, tmp_path):
+def test_dispatch_service_publishes_to_rabbitmq(admin, closing, tmp_path):
     from dispatch_service import DispatchService
 
     class Idle:
@@ -173,8 +165,8 @@ def test_dispatch_service_publishes_to_rabbitmq(mqtt_port, admin, closing, tmp_p
             return {}
 
     out = watch(admin, "dispatch.#")
-    service = DispatchService("127.0.0.1", mqtt_port, Idle(), TOKEN, ("127.0.0.1", free_port()), interval=3600,
-                              client_id=f"dispatch-{mqtt_port}", echo=lambda _: None, amqp=url("dispatch"))
+    service = DispatchService(url("dispatch"), Idle(), TOKEN, ("127.0.0.1", free_port()), interval=3600,
+                              echo=lambda _: None)
     service.start()
     closing(service)
     until(lambda: service.bus.connected)
@@ -200,13 +192,13 @@ def test_dashboard_reads_events_and_heartbeats_from_rabbitmq(closing, eap):
     until(lambda: state.snapshot()["status"]["yield"]["state"] == "STALE", timeout=5)
 
 
-def test_r2r_recommendation_and_dispatch_reset_over_rpc(mqtt_port, admin, closing, tmp_path):
+def test_r2r_recommendation_and_dispatch_reset_over_rpc(admin, closing, tmp_path):
     from controller import R2rEngine
     from fab_client import FabClient
     from r2r_service import R2rService
 
-    service = R2rService("127.0.0.1", mqtt_port, R2rEngine(state_file=tmp_path / "state.json"), TOKEN,
-                         ("127.0.0.1", free_port()), echo=lambda _: None, amqp=url("r2r"))
+    service = R2rService(url("r2r"), R2rEngine(state_file=tmp_path / "state.json"), TOKEN,
+                         ("127.0.0.1", free_port()), echo=lambda _: None)
     service.start()
     closing(service)
     assert service.rpc.ready.wait(10)
@@ -249,3 +241,24 @@ def test_dispatch_uses_mes_rpc(admin, closing):
     assert client.track_in("LOT-1") == {"state": "RUNNING"}
     assert calls == [("lot.list", {}), ("route.list", {}), ("outbox.list", {"status": "PENDING"}),
                      ("lot.track-in", {"lotId": "LOT-1"})]
+
+def test_yield_alarm_and_classification_over_rabbitmq(admin, closing, eap, tmp_path):
+    from pattern_monitor import PatternMonitor
+    from yield_service import YieldService
+
+    output = watch(admin, "yield.#")
+    monitor = PatternMonitor(lambda _: ("Edge-Ring", 0.9), window=5, min_hits=3)
+    log = tmp_path / "yield.jsonl"
+    service = YieldService(url("yield"), monitor, log, echo=lambda _: None)
+    service.start()
+    closing(service)
+    until(lambda: service.bus.connected)
+    for wafer in range(1, 4):
+        eap("WAFER_MAP", lotId="LOT-Y", waferId=f"LOT-Y-{wafer}", location="PM2", waferMap=[".X.", "X1X", ".X."])
+    [(_, alarm)] = collect(admin, output, 1)
+    [(properties, signal)] = collect(admin, "mes.lot-signals", 1)
+    assert (alarm["waferId"], alarm["action"]) == ("LOT-Y-3", "HOLD_LOT")
+    assert (properties.user_id, signal["reasonCode"], signal["signalId"]) == (
+        "yield", "YIELD_PATTERN", alarm["yieldEventId"])
+    until(lambda: len(log.read_text().splitlines()) == 4)
+    assert [json.loads(line)["kind"] for line in log.read_text().splitlines()].count("WAFER_CLASSIFIED") == 3

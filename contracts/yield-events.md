@@ -1,21 +1,17 @@
-# 良率事件契約（MQTT）
+# 良率事件契約（RabbitMQ）
 
 良率監控服務（`services/analytics/yield_service.py`）訂閱 EAP 的 `WAFER_MAP` 事件（[eap-events.md](eap-events.md)），
-用 CNN 分類晶圓圖，同一個 chamber 連續出現同一種缺陷形狀時發布良率事件。下游（MES）只依這份契約訂閱。
+用 CNN 分類晶圓圖，同一個 chamber 連續出現同一種缺陷形狀時發布良率事件。儀表板依這份契約顯示良率事件。
 所有機台、批號、片號與數值都是展示資料。
 
-## Topic
+## RabbitMQ
 
-| Topic | QoS | retained | 內容 |
-| --- | --- | --- | --- |
-| `fab/{area}/{equipmentId}/yield` | 1 | 否 | 良率事件，一則訊息一筆 JSON |
-| `fab/yield/status` | 1 | 是 | `{"state":"ONLINE"｜"OFFLINE","service":"yield","at":"…"}`，異常斷線時由 Last Will 代發 `OFFLINE` |
+| Exchange | Routing key | 內容 |
+| --- | --- | --- |
+| `fab.events` | `yield.{area}.{equipmentId}` | 一則訊息一筆 JSON 事件 |
+| `fab.status` | `yield` | `ONLINE` 心跳與正常結束時的 `OFFLINE` |
 
-`{area}`、`{equipmentId}` 和來源事件的 topic 相同，例如 `fab/etch/ETCH-DEMO-01/events` 的判斷結果發布到
-`fab/etch/ETCH-DEMO-01/yield`。訂閱全廠的良率事件用 `fab/+/+/yield`。
-
-> MES 不訂閱這個 topic：要 hold 或記履歷時服務另外送一筆[批次訊號](lot-signals.md)（RabbitMQ 搬遷階段 3）。
-> 有 RabbitMQ 時事件也發到 `fab.events`（routing key `yield.{area}.{equipmentId}`）。
+良率監控從 `yield.eap-events` 收機台事件；MES 透過[批次訊號](lot-signals.md)接收 hold 要求與履歷紀錄。
 
 ## 事件格式
 
@@ -59,6 +55,6 @@
 
 ## 收訊
 
-- 訂閱 `fab/+/+/events`，固定 client id、`clean_session=False`：服務停機期間 broker 會保留 QoS 1 事件，重連後補收。
+- 從 quorum queue `yield.eap-events` 接收 EAP 事件，處理後確認。服務停機期間由 broker 保留未確認的事件。
 - 依 [eap-events.md](eap-events.md) 的建議丟掉重複的 `eventId` 與同一個 epoch 內倒退的 `seq`。
-- 加 `--log` 時，每片的分類結果（`WAFER_CLASSIFIED`，不發布到 MQTT）與每筆 `YIELD_ALARM` 另外附加到 JSONL 檔。
+- 加 `--log` 時，每片的分類結果（`WAFER_CLASSIFIED`，只寫入 JSONL）與每筆 `YIELD_ALARM` 另外附加到 JSONL 檔。

@@ -1,6 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
+using System.Text.Json;
 using Mes.Api;
 
 namespace Mes.Tests;
@@ -29,40 +29,41 @@ public sealed class TempDatabase : IDisposable
 }
 
 /// <summary>假的 EAP：記下收到的請求，依路徑回覆設定好的結果。</summary>
-public sealed class FakeEap : HttpMessageHandler
+public sealed class FakeEap : IEapCommands
 {
     public List<(string Path, string Body)> Requests { get; } = [];
-    /// <summary>依路徑（例如 "commands/pause"）排好的回覆；沒排的回 200。</summary>
-    public Dictionary<string, Queue<(HttpStatusCode Status, string Body)>> Replies { get; } = [];
+    private readonly Dictionary<string, Queue<(HttpStatusCode Status, string Body)>> replies = [];
     public bool Unreachable { get; set; }
 
     public void Reply(string path, HttpStatusCode status, string body)
     {
-        if (!Replies.TryGetValue(path, out var queue))
-            Replies[path] = queue = new();
+        if (!replies.TryGetValue(path, out var queue))
+            replies[path] = queue = new();
         queue.Enqueue((status, body));
     }
 
     public IEnumerable<string> Paths => Requests.Select(r => r.Path);
 
-    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    public Task<EapReply> RegisterAsync(string payload, CancellationToken cancellation,
+        string? commandId = null, string? equipmentId = null) => Respond("lots", payload);
+
+    public Task<EapReply> CommandAsync(string command, string lotId, CancellationToken cancellation,
+        string? commandId = null, string? equipmentId = null) =>
+        Respond($"commands/{command.ToLowerInvariant()}", JsonSerializer.Serialize(new { lotId }));
+
+    private Task<EapReply> Respond(string path, string body)
     {
         if (Unreachable)
-            throw new HttpRequestException("connection refused");
-        var path = request.RequestUri!.AbsolutePath.TrimStart('/');
-        var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
+            return Task.FromResult(new EapReply(0, "eap_unreachable", null, "connection refused"));
         lock (Requests)
             Requests.Add((path, body));
-        var (status, reply) = Replies.TryGetValue(path, out var queue) && queue.Count > 0
-            ? queue.Dequeue()
-            : (HttpStatusCode.OK, """{"ok":true,"reason":"ok"}""");
-        return new HttpResponseMessage(status) { Content = new StringContent(reply, Encoding.UTF8, "application/json") };
-    }
-
-    public EapClient Client()
-    {
-        var http = new HttpClient(this) { BaseAddress = new Uri("http://eap.test/") };
-        return new EapClient(http);
+        if (!replies.TryGetValue(path, out var queue) || !queue.TryDequeue(out var reply))
+            return Task.FromResult(new EapReply(200, null, null, "ok"));
+        using var json = JsonDocument.Parse(reply.Body);
+        var root = json.RootElement;
+        var hcack = root.TryGetProperty("hcack", out var h) && h.ValueKind == JsonValueKind.Number ? h.GetInt32() : (int?)null;
+        return Task.FromResult(new EapReply((int)reply.Status, EapRpcCommands.Text(root, "error"), hcack,
+            EapRpcCommands.Text(root, "reason")));
     }
 }
 

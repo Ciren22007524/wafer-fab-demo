@@ -537,8 +537,6 @@ class ServiceBus:
 LOT_SIGNAL_ACTIONS = ("HOLD_LOT", "RECORD")
 REASON_CODE = re.compile(r"^[A-Z][A-Z0-9_]{2,31}$")
 MAX_SUMMARY = 500
-# 沒有 RabbitMQ 時（一鍵啟動 --rabbitmq off）改走 MQTT 的同一個格式；寄件者就是 topic 第三段，沒有驗證，階段 5 移除
-LOT_SIGNAL_MQTT_TOPIC = "fab/mes/{source}/lot-signal"
 
 
 def lot_signal(source, *, kind, action, reason_code, lot_id, equipment_id, summary, wafer_id=None, chamber=None,
@@ -570,14 +568,6 @@ def lot_signal(source, *, kind, action, reason_code, lot_id, equipment_id, summa
     return {key: value for key, value in signal.items() if value is not None}
 
 
-def send_lot_signal(signal, *, bus=None, mqtt_client=None):
-    """有 RabbitMQ 就送到 mes.requests（routing key lot-signal.{來源}），沒有就送 MQTT（過渡用）。"""
-    if bus is not None:
-        return bus.send_lot_signal(signal)
-    if mqtt_client is not None:
-        topic = LOT_SIGNAL_MQTT_TOPIC.format(source=signal["source"].lower())
-        return mqtt_client.publish(topic, json.dumps(signal, ensure_ascii=False), qos=1)
-    return None
 
 
 def number(value, digits=None):

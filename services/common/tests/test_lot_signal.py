@@ -1,6 +1,4 @@
 """批次訊號的格式（不需要 broker）。格式見 contracts/lot-signals.md。"""
-import json
-
 import pytest
 
 import fabbus
@@ -22,20 +20,6 @@ def test_rejects_what_mes_would_reject(change):
                  **change}
     with pytest.raises(ValueError):
         fabbus.lot_signal("FDC", **arguments)
-
-
-def test_without_rabbitmq_it_goes_to_the_mqtt_topic():
-    sent = []
-
-    class Client:
-        def publish(self, topic, payload, qos):
-            sent.append((topic, json.loads(payload), qos))
-
-    signal = fabbus.lot_signal("R2R", kind="R2R_ALARM", action="HOLD_LOT", reason_code="R2R_OOS", lot_id="L",
-                               equipment_id="E", summary="s", source_event_id="r1")
-    fabbus.send_lot_signal(signal, mqtt_client=Client())
-    assert sent == [("fab/mes/r2r/lot-signal", signal, 1)]
-    assert fabbus.send_lot_signal(signal) is None
 
 
 @pytest.mark.parametrize("value, digits, text", [

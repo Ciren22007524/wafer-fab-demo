@@ -20,7 +20,7 @@ MES（WAITING 批次、優先順序、交期）──GET /lots──▶ 派工�
 | `simulate.py` | 離線比較規則：單機、兩站、急件、交期、PM 的事件模擬 |
 | `aps.py` | 離線 CP-SAT 滾動排程，用於同一組模擬資料上的對照實驗 |
 | `dispatcher.py` | 即時派工的決策：什麼時候派、派誰、什麼時候 PM、失敗怎麼辦 |
-| `dispatch_service.py` | 服務：每 2 秒檢查一次，MQTT 發布派工事件、HTTP 查排隊與調整設定 |
+| `dispatch_service.py` | 服務：每 2 秒檢查一次，RabbitMQ 發布派工事件、HTTP 查排隊與調整設定 |
 | `fab_client.py` | 呼叫 MES、模擬機台、R2R 的 HTTP API |
 
 MES 為了派工多了三個欄位：`priority`（1 急件～5，預設 3）、`dueAt`（交期）、`waitingSince`（開始在這一站等待的時間），
@@ -55,7 +55,7 @@ CR < 1 表示後面每一站都不用等也趕不上交期。剩餘加工時間 
 $env:DISPATCH_SERVICE_TOKEN = "dispatch-demo-token-at-least-32-chars"
 $env:MES_SERVICE_TOKEN = "mes-demo-token-at-least-32-characters"
 $env:R2R_SERVICE_TOKEN = "r2r-demo-token-at-least-32-characters"
-poetry run python services/dispatch/dispatch_service.py --broker localhost:1883 --http 127.0.0.1:8088 --enabled --pm-every 6
+poetry run python services/dispatch/dispatch_service.py --amqp amqp://dispatch:dispatch-demo-password@127.0.0.1:5672/%2Ffab --http 127.0.0.1:8088 --enabled --pm-every 6
 ```
 
 ## 離線比較規則
@@ -172,7 +172,7 @@ poetry run pytest services/dispatch/tests
 - 模擬：每批都完成、PM 次數、不會比純加工時間快、共同隨機數、急件保護、CR 平均週期短於 FIFO。
 - 即時派工（假的 MES 與機台）：關閉時不動作、派第一名並附排隊表、機台忙（有 RUNNING 批次、不是 IDLE、FOUP 加工中）時等待、
   派工失敗冷卻後重試、PM 擋住派工直到結束、從觀察更新每站時間、設定檢查。
-- 服務（真實 MQTT broker）：token、`/queue`、`/config`、事件發布到 MQTT 與 JSONL、在線狀態。
+- 服務測試：token、`/queue`、`/config`、事件發布到 RabbitMQ 與 JSONL。
 
 另外 MES 8 個（優先順序與交期、等待起點、改優先順序、舊資料庫補欄位、API）、儀表板 2 個。
 

@@ -63,8 +63,8 @@ public sealed class AmqpEventSinkTests
         await using var channel = await connection.CreateChannelAsync(new CreateChannelOptions(false, false, null, null), CancellationToken.None);
         // 只給這個測試看的 queue：EAP 的事件與心跳各綁一份
         var queue = (await channel.QueueDeclareAsync("", false, true, true, null, false, CancellationToken.None)).QueueName;
-        await channel.QueueBindAsync(queue, AmqpEventSink.EventsExchange, "eap.#", null, false, CancellationToken.None);
-        await channel.QueueBindAsync(queue, AmqpEventSink.StatusExchange, "eap.#", null, false, CancellationToken.None);
+        await channel.QueueBindAsync(queue, AmqpEventSink.EventsExchange, "eap.etch.ETCH-DEMO-01", null, false, CancellationToken.None);
+        await channel.QueueBindAsync(queue, AmqpEventSink.StatusExchange, "eap.ETCH-DEMO-01", null, false, CancellationToken.None);
 
         var log = new SecsLog("eap", TextWriter.Null);
         var sink = new AmqpEventSink(new Uri(AmqpFactAttribute.Url("eap")), "ETCH-DEMO-01", "epoch-test", log);

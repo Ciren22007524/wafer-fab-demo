@@ -57,12 +57,12 @@ public sealed class AmqpConsumerTests : IDisposable
     }
 
     [Fact]
-    public void Routing_key_maps_to_the_mqtt_topic()
+    public void Only_equipment_routing_keys_are_accepted()
     {
-        Assert.Equal("fab/etch/ETCH-DEMO-01/events", AmqpConsumer.TopicFor("eap.etch.ETCH-DEMO-01"));
-        Assert.Null(AmqpConsumer.TopicFor("fdc.etch.ETCH-DEMO-01"));
-        Assert.Null(AmqpConsumer.TopicFor("eap.etch"));
-        Assert.Null(AmqpConsumer.TopicFor("eap..ETCH-DEMO-01"));
+        Assert.True(AmqpConsumer.IsEapRoute("eap.etch.ETCH-DEMO-01"));
+        Assert.False(AmqpConsumer.IsEapRoute("fdc.etch.ETCH-DEMO-01"));
+        Assert.False(AmqpConsumer.IsEapRoute("eap.etch"));
+        Assert.False(AmqpConsumer.IsEapRoute("eap..ETCH-DEMO-01"));
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public sealed class AmqpConsumerTests : IDisposable
         await events.BasicPublishAsync("fab.events", "eap.etch.ETCH-DEMO-01", false, properties, Encoding.UTF8.GetBytes("{oops"), CancellationToken.None);
 
         var intake = new AmqpConsumer(new Uri(AmqpFactAttribute.Url("mes")), AmqpConsumer.EapEventsQueue,
-            AmqpConsumer.ForEapEvents(new EventIntake(lots, "", 0, Log), Log), Log);
+            AmqpConsumer.ForEapEvents(new EventIntake(lots, Log), Log), Log);
         using var stop = new CancellationTokenSource();
         var running = intake.RunAsync(stop.Token);
         try

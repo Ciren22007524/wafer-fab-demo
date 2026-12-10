@@ -26,8 +26,6 @@ public sealed record EapOptions
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
     /// <summary>T3：等待回覆的逾時。</summary>
     public TimeSpan T3 { get; init; } = TimeSpan.FromSeconds(5);
-    /// <summary>MQTT broker，格式 host:port；未設定時事件只寫進日誌。</summary>
-    public string? Mqtt { get; init; }
     /// <summary>RabbitMQ 的 AMQP URL（例如 amqp://eap:…@127.0.0.1:5672/%2Ffab）；有設定就同時發布到 RabbitMQ。</summary>
     public string? Amqp { get; init; }
     /// <summary>指令 HTTP 監聽位址；預設只綁本機（8083 為 SSO 測試頁，故使用 8085）。</summary>

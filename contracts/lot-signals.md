@@ -5,13 +5,10 @@
 
 ## 怎麼送
 
-| 情況 | 送到哪裡 | 寄件者 |
-| --- | --- | --- |
-| 有 RabbitMQ（一鍵啟動預設） | exchange `mes.requests`，routing key `lot-signal.{帳號}`（例如 `lot-signal.fdc`），進 queue `mes.lot-signals` | AMQP `user_id`（broker 驗證等於連線帳號） |
-| 沒有 RabbitMQ（`--rabbitmq off`，過渡用，階段 5 移除） | MQTT `fab/mes/{帳號}/lot-signal`，QoS 1 | topic 第三段（**沒有驗證**） |
+發布到 exchange `mes.requests`，routing key 為 `lot-signal.{帳號}`，例如 `lot-signal.fdc`，由 `mes.lot-signals` 接收。
+AMQP 的 `user_id` 由 broker 驗證，topic 權限限制每個帳號只能用自己的 routing key。
 
-Python 服務用 `services/common/fabbus.py` 的 `lot_signal(...)` 組訊息、`send_lot_signal(...)` 送出（自動選上面兩種之一）。
-RabbitMQ 的 topic 權限只讓每個帳號用自己的 routing key，所以 fdc 帳號送不出 `lot-signal.yield`。
+Python 服務用 `fabbus.lot_signal(...)` 組訊息、`ServiceBus.send_lot_signal(...)` 發送。
 
 ## 格式
 

@@ -13,7 +13,6 @@ for (var i = 0; i < args.Length - 1; i++)
         "--port" => options with { EquipmentPort = int.Parse(args[i + 1]) },
         "--heartbeat-seconds" => options with { HeartbeatInterval = TimeSpan.FromSeconds(double.Parse(args[i + 1])) },
         "--reconnect-max-seconds" => options with { ReconnectMax = TimeSpan.FromSeconds(double.Parse(args[i + 1])) },
-        "--mqtt" => options with { Mqtt = args[i + 1] },
         "--amqp" => options with { Amqp = args[i + 1] },
         "--command-url" => options with { CommandUrl = args[i + 1] },
         "--wafer-map-dir" => options with { WaferMapDirectory = args[i + 1] },
@@ -32,20 +31,10 @@ log.Event("eap.start", new()
     ["reconnectInitialSeconds"] = options.ReconnectInitial.TotalSeconds, ["reconnectMaxSeconds"] = options.ReconnectMax.TotalSeconds,
 });
 var sequencer = new EventSequencer();
-// RabbitMQ 搬遷期間（docs/adr/0001-rabbitmq-message-bus.md 階段 2）兩邊都發：MQTT 照舊，有 --amqp 時另外發到 RabbitMQ。
-var sinks = new List<IEventSink>();
-if (options.Mqtt is { } broker)
-    sinks.Add(new MqttEventSink(broker.Split(':')[0], broker.Contains(':') ? int.Parse(broker.Split(':')[1]) : 1883,
-        options.EquipmentId, sequencer.Epoch, log));
-if (options.Amqp is { } amqp)
-    sinks.Add(new AmqpEventSink(new Uri(amqp), options.EquipmentId, sequencer.Epoch, log));
-await using IEventSink sink = sinks.Count switch
-{
-    0 => new LogEventSink(log),
-    1 => sinks[0],
-    _ => new CompositeEventSink(sinks),
-};
-log.Event("eap.events", new() { ["epoch"] = sequencer.Epoch, ["mqtt"] = options.Mqtt, ["amqp"] = options.Amqp is not null });
+await using IEventSink sink = options.Amqp is { } amqp
+    ? new AmqpEventSink(new Uri(amqp), options.EquipmentId, sequencer.Epoch, log)
+    : new LogEventSink(log);
+log.Event("eap.events", new() { ["epoch"] = sequencer.Epoch, ["amqp"] = options.Amqp is not null });
 var link = new EquipmentLink(options, log, sink, sequencer);
 var substrates = new SubstrateTracker();
 link.EventReceived += substrates.Observe;

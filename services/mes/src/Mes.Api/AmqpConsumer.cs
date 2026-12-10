@@ -112,24 +112,19 @@ public sealed class AmqpConsumer(Uri uri, string queue, Func<AmqpMessage, bool> 
         }
     }
 
-    /// <summary>EAP 事件：routing key 換成 MQTT topic 後交給 <see cref="EventIntake.Apply"/>（套用邏輯、以 eventId 去重都和 MQTT 相同）。</summary>
     public static Func<AmqpMessage, bool> ForEapEvents(EventIntake intake, Action<string, Dictionary<string, object?>> log) => message =>
     {
-        if (TopicFor(message.RoutingKey) is { } topic)
-            return intake.Apply(topic, message.Body);
+        if (IsEapRoute(message.RoutingKey))
+            return intake.Apply(message.RoutingKey, message.Body);
         log("mes.amqp_unexpected", new() { ["routingKey"] = message.RoutingKey });
         return false;
     };
 
-    /// <summary>批次訊號：寄件者是 broker 驗證過的 user_id（RabbitMQ 的 topic 權限另外限制每個帳號只能用自己的 routing key）。</summary>
+    /// <summary>批次訊號的寄件者取自 broker 驗證過的 user_id。</summary>
     public static Func<AmqpMessage, bool> ForLotSignals(LotSignalIntake signals) => message => signals.Apply(message.UserId, message.Body);
 
-    /// <summary>routing key <c>eap.{area}.{equipmentId}</c> → 對應的 MQTT topic <c>fab/{area}/{equipmentId}/events</c>（沿用 EventIntake 的判斷）。</summary>
-    internal static string? TopicFor(string routingKey)
-    {
-        var parts = routingKey.Split('.');
-        return parts is ["eap", { Length: > 0 } area, { Length: > 0 } equipmentId] ? $"fab/{area}/{equipmentId}/events" : null;
-    }
+    internal static bool IsEapRoute(string routingKey) =>
+        routingKey.Split('.') is ["eap", { Length: > 0 }, { Length: > 0 }];
 
     /// <summary>之前已經被取走幾次：RabbitMQ 4 的 quorum queue 記在 x-acquired-count（nack 重送）與 x-delivery-count（消費者斷線）。</summary>
     internal static long Attempts(IDictionary<string, object?>? headers)

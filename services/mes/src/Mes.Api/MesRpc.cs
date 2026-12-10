@@ -47,10 +47,10 @@ internal sealed class R2rRpcAdvisor(RpcClient client) : IR2rAdvisor
     {
         try
         {
-            var reply = await client.CallAsync("r2r.rpc", "recommendation.get", R2rClient.Request(lot, step),
+            var reply = await client.CallAsync("r2r.rpc", "recommendation.get", R2rPayload.Request(lot, step),
                 TimeSpan.FromSeconds(5), cancellation);
             return reply.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
-                && reply.TryGetProperty("result", out var result) ? R2rClient.Parse(result)
+                && reply.TryGetProperty("result", out var result) ? R2rPayload.Parse(result)
                 : R2rAdvice.Unavailable(EapRpcCommands.Text(reply, "error") ?? "invalid R2R reply");
         }
         catch (Exception error) when (error is TimeoutException or RabbitMQClientException or IOException or JsonException)

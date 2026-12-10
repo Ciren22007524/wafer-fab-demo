@@ -6,7 +6,7 @@
 為什麼看 chamber、看連續幾片：單片的形狀可能是來料或偶發，同一個 chamber 連續出現同一種形狀才指向 chamber 本身。
 FDC 只看得到有感測器的參數；像 focus ring 磨耗這類問題，壓力正常、只有晶圓圖看得出來。
 
-這裡不碰 MQTT 與 PyTorch，分類器由外面傳入，方便單元測試；連線與模型在 yield_service.py。
+這裡不依賴匯流排 與 PyTorch，分類器由外面傳入，方便單元測試；連線與模型在 yield_service.py。
 """
 import uuid
 from collections import OrderedDict, deque

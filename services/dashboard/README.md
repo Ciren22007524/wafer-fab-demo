@@ -15,7 +15,7 @@ poetry run python scripts/fab.py --fresh
 
 ```text
 啟動
-  ✓ broker       1.7 s  mqtt://127.0.0.1:1883
+  ✓ rabbitmq             amqp://127.0.0.1:5672
   ✓ equipment    1.8 s  http://127.0.0.1:8084/state
   ✓ eap          3.8 s  http://127.0.0.1:8085/health
   ✓ fdc          2.8 s
@@ -39,9 +39,8 @@ poetry run python scripts/fab.py --fresh
 
 launcher 做的事：
 
-- **依序、等就緒**：HTTP 服務看 health（EAP 還要已經和機台完成 HSMS 交握），FDC、良率監控、R2R 看 MQTT 上 retained 的
-  `ONLINE`。R2R 在 MES 之前啟動，MES 帶 `--r2r-url`。任何一個沒起來就印出它 log 的最後幾行、全部停掉。
-- **開始前檢查連接埠**：1883、5000、8084、8085、8086、8087、8088、8501 被占用就不啟動（通常是上次的服務還在）。
+- **依序、等就緒**：HTTP 服務看 health（EAP 還要已經和機台完成 HSMS 交握），FDC、良率監控與 R2R 看 RabbitMQ 的心跳。R2R 在 MES 之前啟動，MES 帶 `--r2r`。任何一個沒起來就印出它 log 的最後幾行、全部停掉。
+- **開始前檢查連接埠**：5672、5000、8084、8085、8086、8087、8088、8501 被占用就不啟動（通常是上次的服務還在）。
 - **停止**：Ctrl+C 依相反順序送 Ctrl+Break，讓服務正常結束（MES 關資料庫、FDC／良率監控發布 `OFFLINE`），
   5 秒沒結束才強制結束。
 - **不留孤兒行程（Windows）**：launcher 把自己放進 job object（`KILL_ON_JOB_CLOSE`），之後啟動的服務都在同一個 job 裡，
@@ -80,9 +79,9 @@ launcher 做的事：
 | --- | --- |
 | 機台、load port | 模擬機台 `GET /state`（展示用的控制介面） |
 | 批次、hold、履歷 | MES API（Bearer token） |
-| R2R 深度圖、蝕刻時間、建議 | 訂閱 MQTT 的 R2R 事件（`R2R_UPDATE`、`R2R_RECOMMENDATION`、`R2R_RESET`…） |
-| 管制圖、晶圓圖、警報、機台事件 | 訂閱 MQTT `fab/#`（固定 client id、`clean_session=False`、依 ID 去重） |
-| 晶圓圖的形狀與信心 | 良率監控的分類紀錄 `output/fab/yield-events.jsonl`（`WAFER_CLASSIFIED` 不發布到 MQTT） |
+| R2R 深度圖、蝕刻時間、建議 | 訂閱 RabbitMQ 的 R2R 事件（`R2R_UPDATE`、`R2R_RECOMMENDATION`、`R2R_RESET`…） |
+| 管制圖、晶圓圖、警報、機台事件 | 訂閱 RabbitMQ `fab.events` 與 `fab.status`（exclusive queue、依 ID 去重） |
+| 晶圓圖的形狀與信心 | 良率監控的分類紀錄 `output/fab/yield-events.jsonl`（`WAFER_CLASSIFIED` 只寫入 JSONL） |
 
 儀表板只顯示、不判斷：管制界限取自 FDC 事件裡的 `limits`，形狀取自良率監控的分類結果，
 不自己重算，畫面才不會和真正下判斷的服務不一致。代價是 FDC 只在判異時帶界限，所以第一次判異之前管制圖上沒有界限線。

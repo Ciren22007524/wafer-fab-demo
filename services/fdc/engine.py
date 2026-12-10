@@ -1,6 +1,6 @@
 """FDC 判斷邏輯：吃 EAP 事件（contracts/eap-events.md），吐 FDC 事件（contracts/fdc-events.md）。
 
-這裡不碰 MQTT，方便單元測試；連線與收發在 fdc_service.py。
+這裡不依賴匯流排，方便單元測試；連線與收發在 fdc_service.py。
 """
 import uuid
 from collections import OrderedDict
