@@ -18,6 +18,7 @@ MES（WAITING 批次、優先順序、交期）──GET /lots──▶ 派工�
 | --- | --- |
 | `rules.py` | 派工規則（FIFO、PRIORITY、CR），即時派工和離線模擬共用 |
 | `simulate.py` | 離線比較規則：單機、兩站、急件、交期、PM 的事件模擬 |
+| `aps.py` | 離線 CP-SAT 滾動排程，用於同一組模擬資料上的對照實驗 |
 | `dispatcher.py` | 即時派工的決策：什麼時候派、派誰、什麼時候 PM、失敗怎麼辦 |
 | `dispatch_service.py` | 服務：每 2 秒檢查一次，MQTT 發布派工事件、HTTP 查排隊與調整設定 |
 | `fab_client.py` | 呼叫 MES、模擬機台、R2R 的 HTTP API |
@@ -94,6 +95,36 @@ poetry run python services/dispatch/simulate.py   # 約 5 秒
 
 這個模型只有一台機台、加工時間穩定、沒有故障與 hold，數字只拿來比較規則的相對好壞。
 
+## APS 離線排程
+
+```powershell
+poetry run python -m pip install -r services/dispatch/requirements-aps.txt
+poetry run python services/dispatch/simulate.py --aps --runs 10 --lots 300
+```
+
+每次機台可開工時，從已到站且在等待的批次中取 CR 排名前四批，用 CP-SAT 安排它們剩下的工序。
+模型限制同一批的工序先後、機台一次只做一道工序，以及每完成指定工序數就先做 PM。
+每次只執行計畫的第一道工序，下次開工時重新規劃。模型用 30／15 分鐘的工序估計，
+實際加工時間由同一個事件模擬器套用，四種策略共享到達、交期、加工時間和 PM 設定。
+
+逾期批數和延遲時間都以急件權重 3、一般批次權重 1 計算。模型優先減少加權逾期批數，再降低加權延遲和完成時間總和。
+`--aps-window` 控制待排批數，`--aps-time-ms` 控制求解時間上限（預設 50 ms），
+期限內若只有可行解就採用，若尚無解就回退到 CR。基準比較會印出三種負荷，並將
+`--load` 指定負荷（預設 85%）的彙總寫入 `output/dispatch-aps.csv`。
+同一個種子會產生相同的輸入，但接近求解期限時，機器負載可能影響求解結果。
+
+實測使用上面的指令，每種負荷各跑 10 個種子、每個種子 300 批，扣除前 10% 暖機批次。
+
+| 機台負荷 | FIFO 準交率 | PRIORITY 準交率 | CR 準交率 | CP-SAT 準交率 | 急件準交率（CR → CP-SAT） | 週期 P95（CR → CP-SAT，分） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 70% | 87.9% | 91.4% | 96.0% | **97.5%** | 92.8% → 93.2% | 350 → 326 |
+| 85% | 62.6% | 67.4% | 77.1% | **85.6%** | 93.6% → 93.0% | 561 → 520 |
+| 95% | 40.5% | 46.1% | 55.6% | **64.7%** | 91.3% → 88.9% | 851 → 837 |
+
+各次模擬的求解耗時 P95 平均約 12–13 ms，本次沒有回退到 CR。85% 負荷下平均逾期由 45.9 分增至 46.3 分。
+95% 負荷下整體準交率提高 9.1 個百分點，急件準交率下降 2.4 個百分點。
+若要將 APS 用於即時派工，急件準交率的最低要求應先由業務定義。
+
 ## 實測
 
 `scripts/fab.py --fresh --tick-ms 100 --pm-every 4 --pm-seconds 20` 啟動，在儀表板打開自動派工（CR），
@@ -135,7 +166,7 @@ poetry run python services/dispatch/simulate.py   # 約 5 秒
 poetry run pytest services/dispatch/tests
 ```
 
-16 個測試：
+派工測試涵蓋下列行為。安裝 APS 依賴後會另外驗證 CP-SAT 的交期排序、PM 影響、求解超時回退與模擬完整性。
 
 - 規則：FIFO、PRIORITY、CR 的順序與說明文字、hold 不列入、CR 的計算、不認得的規則。
 - 模擬：每批都完成、PM 次數、不會比純加工時間快、共同隨機數、急件保護、CR 平均週期短於 FIFO。

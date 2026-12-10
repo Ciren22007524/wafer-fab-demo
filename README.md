@@ -18,7 +18,7 @@ wafer-fab-demo 把它延伸到晶圓廠，加上 SEMI E87／E90／E40／E94、�
 | `services/fdc` | 即時 SPC 管制圖（訂閱 EAP 事件、異常要求 hold）、SECOM 上的 PCA 異常偵測（AUC 0.56，負面結果與原因見 README）、LAM 蝕刻資料上的多變量 FDC（81% 檢出、2.8% 誤報，和單變量 SPC 比較） | ✅ 已完成，36 個測試 |
 | `services/mes` | 批次、路線、過站、hold／release、履歷；FDC／良率 hold → EAP PAUSE 的閉環（SQLite、outbox） | ✅ 已完成，47 個測試 |
 | `services/analytics` | WM-811K 上形狀 × 批 × 產品的良率分析、共通性分析（模擬機台履歷驗證）、即時晶圓圖監控（chamber 連續同形狀 → hold） | ✅ 已完成，23 個測試 |
-| `services/dispatch` | 排程與派工：FIFO／優先順序／CR 規則，即時派工（急件插隊、依交期、定期 PM）與離線模擬比較（負荷 85% 時 CR 準交率 81% 對 FIFO 68%） | ✅ 已完成，16 個測試 |
+| `services/dispatch` | 排程與派工：FIFO／優先順序／CR 規則，即時派工（急件插隊、依交期、定期 PM）與離線模擬比較（負荷 85% 時 CR 準交率 81% 對 FIFO 68%） | ✅ 已完成，另有離線 APS 對照實驗 |
 | `services/r2r` | 蝕刻深度的 run-to-run 控制：每個 chamber 一個 EWMA 控制器，track-in 時經 MES → EAP 用 S16F11 調整蝕刻時間，深度超規 → hold | ✅ 已完成，12 個測試 |
 | `services/dashboard`、`scripts/fab.py` | 一鍵啟動整座模擬廠（9 個服務）；儀表板：服務狀態、機台、派工排隊、批次與 hold、FDC 管制圖、晶圓圖與 CNN 分類、R2R 深度圖，可開工或自動派工、注入故障、PM 清潔、解除 hold | ✅ 已完成，21 個測試 |
 
@@ -160,7 +160,7 @@ poetry run pytest services/r2r/tests
 poetry run python services/dispatch/simulate.py
 ```
 
-結果與即時派工的實測見 [派工 README](services/dispatch/README.md)，介面見 [contracts/dispatch.md](contracts/dispatch.md)。
+也可以開啟離線 APS 模式，用 CP-SAT 滾動排程與三條派工規則比較準交率。安裝與執行方式、比較結果及即時派工實測見 [派工 README](services/dispatch/README.md)，介面見 [contracts/dispatch.md](contracts/dispatch.md)。
 
 LAM 9600 金屬蝕刻資料上的多變量 FDC（PCA 和單變量 SPC 的比較）：
 
