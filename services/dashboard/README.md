@@ -138,3 +138,15 @@ poetry run python scripts/smoke_fab.py --dual-tools --aps-shadow
 MES 履歷保存在 SQLite。launcher 會將派工紀錄保存為 `dispatch-events.jsonl`，服務重啟後仍可查詢。
 單獨啟動派工服務時，若省略 `--log`，查詢使用記憶體的最近 50 筆事件。舊版 MES 履歷沒有
 結構化資料時，時間軸會由現有的開工與過站說明解析已記下的機台或配方。
+
+### Q-time 站間倒數
+
+launcher 加 `--q-time-seconds 120` 可讓批次在前一站完成後有 120 秒開始下一站。
+派工表顯示剩餘時間、逾時和已放行狀態。剩餘 60 秒內會優先派工；逾時由 MES 建立 hold，
+時窗與 hold／release 都會顯示在批次追溯。
+
+```sh
+poetry run python scripts/smoke_fab.py --dual-tools --aps-shadow --q-time
+```
+
+驗收會建立一批逾時 hold 的批次，再驗證另一批快到限時能優先改派到第二台完成。

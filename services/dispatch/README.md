@@ -207,3 +207,9 @@ poetry run python services/dispatch/simulate.py --aps --disruptions --runs 10 --
 最後一站的 hold 也算入完成時間。可用 `--fault-rate`、`--repair-minutes`、`--hold-rate`、
 `--hold-minutes` 調整。求解器不預知故障和 hold。CSV
 `output/dispatch-disruptions.csv` 保存指定負荷下基準與擾動的 P95 週期、急件準交率等比較資料。
+
+## Q-time 派工
+
+使用 launcher 的 `--q-time-seconds` 設定新過站批次的 Q-time。站間剩餘 60 秒內的批次
+優先依到限時間派工，且仍遵守機台選擇、保養、hold 和派工冷卻規則。其他批次依目前選定的
+FIFO／PRIORITY／CR 排序。Q-time 逾時與放行由 MES 管理。APS 影子模式依交期演算，實際派工遵守 Q-time。

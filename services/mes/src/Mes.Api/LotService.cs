@@ -43,18 +43,22 @@ public sealed partial class LotService
     private readonly TimeProvider clock;
     private readonly Lock gate = new();
 
-    public LotService(string databasePath, TimeProvider? clock = null, bool dualTools = false)
+    public LotService(string databasePath, TimeProvider? clock = null, bool dualTools = false, int qTimeSeconds = 0)
     {
         connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath, Pooling = true, DefaultTimeout = 30 }.ToString();
         this.clock = clock ?? TimeProvider.System;
         this.dualTools = dualTools;
+        ArgumentOutOfRangeException.ThrowIfNegative(qTimeSeconds);
+        this.qTimeSeconds = qTimeSeconds;
         Migrate();
     }
 
     /// <summary>有新的 outbox 指令時通知背景送出程式，不用等下一次輪詢。</summary>
     public event Action? OutboxChanged;
 
-    public string Now() => clock.GetUtcNow().ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+    public string Now() => Timestamp(clock.GetUtcNow());
+
+    private static string Timestamp(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
     private static partial Regex IdPattern();
@@ -207,12 +211,20 @@ public sealed partial class LotService
     /// <summary>track-in 前的檢查：批次在這一站 WAITING、沒有 hold、這一站有機台。實際開工由呼叫端送給 EAP。</summary>
     public (Lot Lot, RouteStep Step) CheckTrackIn(string lotId)
     {
-        var lot = GetLot(lotId) ?? throw UnknownLot(lotId);
-        if (lot.State != LotState.Waiting || lot.Step is not { } step)
-            throw new MesException(409, "not_waiting", $"lot {lotId} is {lot.State}");
-        if (Holds(lotId, activeOnly: true).Count > 0)
-            throw new MesException(409, "lot_on_hold", $"lot {lotId} is on hold");
-        return (lot, step);
+        lock (gate)
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
+            if (lot.State != LotState.Waiting || lot.Step is not { } step)
+                throw new MesException(409, "not_waiting", $"lot {lotId} is {lot.State}");
+            AddQTimeHold(db, tx, lot, Now());
+            var onHold = QueryHolds(db, tx, lotId, activeOnly: true).Count > 0;
+            tx.Commit();
+            if (onHold)
+                throw new MesException(409, "lot_on_hold", $"lot {lotId} is on hold");
+            return (lot, step);
+        }
     }
 
     public IReadOnlyList<string> EligibleEquipment(Lot lot)
@@ -284,16 +296,21 @@ public sealed partial class LotService
             var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
             if (lot.Step?.Operation != operation || lot.State != LotState.Waiting)
                 return lot;
-            lot = UpdateLot(db, tx, lot, lot with { State = LotState.Running });
-            AddHistory(db, tx, lot, "TRACK_IN", source, $"{lot.EquipmentId} {lot.Step!.Ppid}", refId,
-                equipmentId: lot.EquipmentId, ppid: lot.Step.Ppid);
-            // 檢查完到機台真的開工之間剛好被 hold：馬上要求 PAUSE。
-            if (QueryHolds(db, tx, lotId, activeOnly: true).Count > 0)
-                lot = RequestPause(db, tx, lot, "lot was on hold when processing started");
+            lot = StartWaitingLot(db, tx, lot, source, $"{lot.EquipmentId} {lot.Step!.Ppid}", refId);
             tx.Commit();
             Notify();
             return lot;
         }
+    }
+
+    private Lot StartWaitingLot(SqliteConnection db, SqliteTransaction tx, Lot lot, string source, string? detail, string? refId)
+    {
+        // 如果設備已經開始但 MES 才收到確認，照記開工並對逾時或已 hold 的批次要求 PAUSE。
+        AddQTimeHold(db, tx, lot, Now());
+        lot = UpdateLot(db, tx, lot, lot with { State = LotState.Running });
+        AddHistory(db, tx, lot, "TRACK_IN", source, detail, refId, equipmentId: lot.EquipmentId, ppid: lot.Step?.Ppid);
+        return QueryHolds(db, tx, lot.LotId, activeOnly: true).Count == 0
+            ? lot : RequestPause(db, tx, lot, "lot was on hold when processing started");
     }
 
     /// <summary>機台加工完成（EAP 的 PROCESS_COMPLETED）：track-out，前進到下一站；有 hold 也照記，因為加工已經做完了。</summary>
@@ -303,8 +320,16 @@ public sealed partial class LotService
         var lotBeforeEquipment = lot.EquipmentId;
         var next = lot.StepIndex + 1;
         var state = next >= lot.Route.Steps.Count ? LotState.Completed : LotState.Waiting;
-        lot = UpdateLot(db, tx, lot, lot with { StepIndex = next, State = state, PauseRequested = false, WaitingSince = Now(), SelectedEquipmentId = null });
+        var at = clock.GetUtcNow();
+        var qTimeDueAt = state == LotState.Waiting && qTimeSeconds > 0 ? Timestamp(at.AddSeconds(qTimeSeconds)) : null;
+        lot = UpdateLot(db, tx, lot, lot with
+        {
+            StepIndex = next, State = state, PauseRequested = false, WaitingSince = Timestamp(at),
+            SelectedEquipmentId = null, QTimeDueAt = qTimeDueAt, QTimeReleased = false,
+        });
         AddHistory(db, tx, lot, "TRACK_OUT", source, $"finished {finished.Operation} on {lotBeforeEquipment}", refId, finished.Operation, lotBeforeEquipment, finished.Ppid);
+        if (qTimeDueAt is not null)
+            AddHistory(db, tx, lot, "QTIME_WINDOW", "MES", $"next operation must start before {qTimeDueAt}");
         if (state == LotState.Waiting)
             Enqueue(db, tx, lot, OutboxCommand.Register, RegisterPayload(lot));
         return lot;
@@ -367,6 +392,8 @@ public sealed partial class LotService
                 return hold;
             Execute(db, tx, "UPDATE holds SET released_at = $now, released_by = $by, release_comment = $comment WHERE hold_id = $id",
                 ("$now", Now()), ("$by", by), ("$comment", comment), ("$id", holdId));
+            if (hold.Source == "MES" && hold.ReasonCode == QTimeHoldReason && hold.RefId == QTimeRef(lot))
+                lot = UpdateLot(db, tx, lot, lot with { QTimeReleased = true });
             AddHistory(db, tx, lot, "RELEASE", "API", $"#{holdId} {hold.ReasonCode} by {by}" + (comment is null ? "" : $": {comment}"),
                 equipmentId: lot.State == LotState.Running ? lot.EquipmentId : null);
             if (QueryHolds(db, tx, lotId, activeOnly: true).Count == 0 && lot.State == LotState.Running && lot.PauseRequested)
@@ -410,11 +437,7 @@ public sealed partial class LotService
                 return false;
             if (kind == "PROCESS_STARTED" && lot.State == LotState.Waiting)
             {
-                lot = UpdateLot(db, tx, lot, lot with { State = LotState.Running });
-                AddHistory(db, tx, lot, "TRACK_IN", "EAP", "equipment started processing", eventId,
-                    equipmentId: lot.EquipmentId, ppid: lot.Step?.Ppid);
-                if (QueryHolds(db, tx, lotId, activeOnly: true).Count > 0)
-                    RequestPause(db, tx, lot, "lot was on hold when processing started");
+                StartWaitingLot(db, tx, lot, "EAP", "equipment started processing", eventId);
             }
             else if (kind == "PROCESS_COMPLETED" && lot.State == LotState.Running)
                 TrackOut(db, tx, lot, "EAP", eventId);

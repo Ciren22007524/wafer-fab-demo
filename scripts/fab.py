@@ -271,7 +271,7 @@ def services(args, status):
                 lambda: ready_http(8087) and status.online("r2r"),
                 ports=[8087], url="http://127.0.0.1:8087/health"),
         Service("mes", dotnet + ["services/mes/src/Mes.Api", "--", "--db", str(OUT / "mes.db"),
-                                 "--r2r"] + amqp("mes")
+                                 "--r2r", "--q-time-seconds", str(args.q_time_seconds)] + amqp("mes")
                                  + (["--dual-tools"] if args.dual_tools else []),
                 lambda: ready_http(8086), ports=[8086], url="http://127.0.0.1:8086/health"),
         Service("dispatch", [py, "services/dispatch/dispatch_service.py", "--http", "127.0.0.1:8088",
@@ -308,13 +308,16 @@ def main(argv=None):
     parser.add_argument("--baseline", type=int, default=8, help="FDC Phase I 的筆數")
     parser.add_argument("--skip-build", action="store_true", help="不先建置 .NET 專案")
     parser.add_argument("--dual-tools", action="store_true", help="啟動兩台蝕刻機共用派工佇列（需要 RabbitMQ）")
-    parser.add_argument("--aps-shadow", action="store_true", help="顯示 APS 建議，實際選批由 CR 執行")
+    parser.add_argument("--aps-shadow", action="store_true", help="顯示 APS 建議，實際選批沿用 Q-time 與 CR")
     parser.add_argument("--dispatch", action="store_true", help="啟動時就打開自動派工（預設關閉，可在儀表板打開）")
+    parser.add_argument("--q-time-seconds", type=int, default=0, help="批次站間等待上限，0 = 不啟用")
     parser.add_argument("--pm-every", type=int, default=6, help="自動派工時每幾批做一次 PM，0 = 不排")
     parser.add_argument("--pm-seconds", type=float, default=30, help="PM 停機秒數")
     parser.add_argument("--rabbitmq", choices=["auto", "docker", "external"], default="auto",
                         help="RabbitMQ：auto＝優先使用已就緒的 broker，否則啟動 Docker；external＝使用現有 broker")
     args = parser.parse_args(argv)
+    if args.q_time_seconds < 0:
+        parser.error("--q-time-seconds 必須為非負整數")
     if args.fresh and args.output_dir.resolve() != OUT:
         parser.error("--fresh 僅用於預設展示目錄；測試可指定新的 --output-dir")
     OUT = args.output_dir.resolve()
