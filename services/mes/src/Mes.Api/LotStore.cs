@@ -20,7 +20,8 @@ public sealed partial class LotService
             updated_at TEXT NOT NULL,
             priority INTEGER NOT NULL DEFAULT 3,
             due_at TEXT,
-            waiting_since TEXT
+            waiting_since TEXT,
+            selected_equipment_id TEXT
         );
         CREATE INDEX IF NOT EXISTS lots_carrier ON lots (carrier_id, state);
         CREATE TABLE IF NOT EXISTS holds (
@@ -61,7 +62,8 @@ public sealed partial class LotService
             created_at TEXT NOT NULL,
             next_attempt_at TEXT NOT NULL,
             last_error TEXT,
-            completed_at TEXT
+            completed_at TEXT,
+            equipment_id TEXT
         );
         CREATE INDEX IF NOT EXISTS outbox_status ON outbox (status, id);
         CREATE TABLE IF NOT EXISTS processed_messages (
@@ -89,6 +91,11 @@ public sealed partial class LotService
             Execute(db, null, "ALTER TABLE lots ADD COLUMN due_at TEXT");
         if (!columns.Contains("waiting_since"))
             Execute(db, null, "ALTER TABLE lots ADD COLUMN waiting_since TEXT; UPDATE lots SET waiting_since = updated_at;");
+        if (!columns.Contains("selected_equipment_id"))
+            Execute(db, null, "ALTER TABLE lots ADD COLUMN selected_equipment_id TEXT;");
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('outbox') WHERE name = 'equipment_id'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE outbox ADD COLUMN equipment_id TEXT;");
         Execute(db, null, "DELETE FROM processed_messages WHERE at < $cutoff",
             ("$cutoff", (clock.GetUtcNow() - ProcessedRetention).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
     }
@@ -129,7 +136,7 @@ public sealed partial class LotService
     {
         using var command = Command(db, tx, $"""
             SELECT lot_id, carrier_id, product, route_id, step_index, state, wafer_ids, pause_requested, created_at, updated_at,
-                   priority, due_at, waiting_since
+                   priority, due_at, waiting_since, selected_equipment_id
             FROM lots {where}
             """, parameters);
         using var reader = command.ExecuteReader();
@@ -137,7 +144,7 @@ public sealed partial class LotService
         while (reader.Read())
             list.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4),
                 reader.GetString(5), JsonSerializer.Deserialize<string[]>(reader.GetString(6))!, reader.GetInt64(7) != 0,
-                reader.GetString(8), reader.GetString(9), reader.GetInt32(10), Text(reader, 11), Text(reader, 12)));
+                reader.GetString(8), reader.GetString(9), reader.GetInt32(10), Text(reader, 11), Text(reader, 12), Text(reader, 13)));
         return list;
     }
 
@@ -161,14 +168,14 @@ public sealed partial class LotService
     private static List<OutboxItem> QueryOutbox(SqliteConnection db, SqliteTransaction? tx, string where, params (string, object?)[] parameters)
     {
         using var command = Command(db, tx, $"""
-            SELECT id, lot_id, command, payload, status, attempts, created_at, next_attempt_at, last_error, completed_at
+            SELECT id, lot_id, command, payload, status, attempts, created_at, next_attempt_at, last_error, completed_at, equipment_id
             FROM outbox {where}
             """, parameters);
         using var reader = command.ExecuteReader();
         var list = new List<OutboxItem>();
         while (reader.Read())
             list.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), Text(reader, 3), reader.GetString(4), reader.GetInt32(5),
-                reader.GetString(6), reader.GetString(7), Text(reader, 8), Text(reader, 9)));
+                reader.GetString(6), reader.GetString(7), Text(reader, 8), Text(reader, 9), Text(reader, 10)));
         return list;
     }
 
@@ -177,10 +184,10 @@ public sealed partial class LotService
         after = after with { UpdatedAt = Now() };
         Execute(db, tx, """
             UPDATE lots SET step_index = $step, state = $state, pause_requested = $pause, updated_at = $now,
-                            priority = $priority, due_at = $due, waiting_since = $waiting
+                            priority = $priority, due_at = $due, waiting_since = $waiting, selected_equipment_id = $equipment
             WHERE lot_id = $id
             """, ("$step", after.StepIndex), ("$state", after.State), ("$pause", after.PauseRequested ? 1 : 0), ("$now", after.UpdatedAt),
-            ("$priority", after.Priority), ("$due", after.DueAt), ("$waiting", after.WaitingSince), ("$id", before.LotId));
+            ("$priority", after.Priority), ("$due", after.DueAt), ("$waiting", after.WaitingSince), ("$equipment", after.SelectedEquipmentId), ("$id", before.LotId));
         return after;
     }
 

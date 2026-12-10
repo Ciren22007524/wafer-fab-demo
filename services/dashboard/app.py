@@ -292,6 +292,13 @@ def dispatch_panel(dispatches):
     pm = (f"PM 中，還有 {data['pmRemainingSeconds']:.0f} 秒" if data["inPm"]
           else f"每 {data['pmEvery']} 批 PM，已做 {data['sincePm']} 批" if data["pmEvery"] else "不排 PM")
     st.markdown(f"**自動派工{'開' if data['enabled'] else '關'}**　規則 {data['rule']}　{pm}")
+    if tools := data.get("tools"):
+        st.dataframe(pd.DataFrame([{
+            "機台": tool["equipmentId"],
+            "狀態": "PM" if tool["inPm"] else tool["state"] or "—",
+            "已加工": tool["sincePm"],
+            "PM 剩餘秒數": round(tool["pmRemainingSeconds"]),
+        } for tool in tools]), hide_index=True, width="stretch")
     queue = data["queue"]
     if queue:
         st.dataframe(pd.DataFrame([{
@@ -300,12 +307,12 @@ def dispatch_panel(dispatches):
             "CR": row["criticalRatio"], "原因": row["reason"],
         } for row in queue]), hide_index=True, width="stretch")
     else:
-        st.caption("沒有等待這台機台的批次")
+        st.caption("沒有等待派工的批次")
     recent = [d for d in reversed(dispatches) if d["kind"] != "CONFIG_CHANGED"][:5]
     if recent:
         st.caption("最近的派工：" + "；".join(
-            f"{short_time(d['at'])} {d['lotId']} {d['operation']}（{d['reason']}）" if d["kind"] == "DISPATCHED"
-            else f"{short_time(d['at'])} {d['kind']} {d.get('lotId') or ''} {d['reason']}" for d in recent))
+            f"{short_time(d['at'])} {d.get('equipmentId', '')} {d['lotId']} {d['operation']}（{d['reason']}）" if d["kind"] == "DISPATCHED"
+            else f"{short_time(d['at'])} {d.get('equipmentId', '')} {d['kind']} {d.get('lotId') or ''} {d['reason']}" for d in recent))
     st.caption("CR =（交期 − 現在）÷ 剩餘加工時間，小於 1 表示趕不上交期。剩餘加工時間用實際觀察到的每站時間估。")
 
 
@@ -314,17 +321,14 @@ def control_charts(measurements):
     if not measurements:
         st.caption("還沒有量測：機台加工後每片一點")
         return
-    frames = []
-    for (equipment, chamber), points in sorted(measurements.items(), key=lambda item: str(item[0])):
-        frames.append(pd.DataFrame(points))
-    data = pd.concat(frames, ignore_index=True)
-    data["判斷"] = data["fdc"].map({"ALARM": "ALARM", "WARNING": "WARNING"}).fillna("正常")
-    data["時間"] = data["at"].map(short_time)
-    for column, chamber in zip(st.columns(data["chamber"].nunique()), sorted(data["chamber"].unique())):
-        frame = data[data["chamber"] == chamber].copy()
+    for column, ((equipment, chamber), points_for_chamber) in zip(
+            st.columns(len(measurements)), sorted(measurements.items(), key=lambda item: str(item[0]))):
+        frame = pd.DataFrame(points_for_chamber)
+        frame["判斷"] = frame["fdc"].map({"ALARM": "ALARM", "WARNING": "WARNING"}).fillna("正常")
+        frame["時間"] = frame["at"].map(short_time)
         # 換配方就是另一張管制圖：界限線按「連續同配方的一段」分開畫，不跨段連線
         frame["segment"] = (frame["ppid"] != frame["ppid"].shift()).cumsum()
-        base = alt.Chart(frame).encode(x=alt.X("n:Q", title=f"{chamber} 第幾片", axis=alt.Axis(tickMinStep=1)))
+        base = alt.Chart(frame).encode(x=alt.X("n:Q", title=f"{equipment} · {chamber} 第幾片", axis=alt.Axis(tickMinStep=1)))
         y = alt.Y("value:Q", title="壓力 (mTorr)", scale=alt.Scale(zero=False))
         line = base.mark_line(color=SERIES, strokeWidth=2).encode(y=y)
         limits = [base.mark_line(color=LIMIT, strokeDash=[4, 3], strokeWidth=1).encode(y=f"{name}:Q", detail="segment:N")
@@ -353,14 +357,14 @@ def r2r_panel(series, resets, recommendations):
         return
     labels = ["有 R2R", "無 R2R（估計）", "超規"]
     for column, (key, points) in zip(st.columns(len(threads)), sorted(threads.items(), key=lambda item: str(item[0]))):
-        chamber = key[1]
+        equipment, chamber = key[:2]
         frame = pd.DataFrame(points)
         frame["時間"] = frame["at"].map(short_time)
         long = pd.concat([
             frame.assign(系列=lambda f: f["oos"].map({True: labels[2], False: labels[0]}), 深度=frame["value"], 線=labels[0]),
             frame.assign(系列=labels[1], 深度=frame["openLoop"], 線=labels[1]),
         ], ignore_index=True)
-        x = alt.X("n:Q", title=f"{chamber} 第幾片", axis=alt.Axis(tickMinStep=1))
+        x = alt.X("n:Q", title=f"{equipment} · {chamber} 第幾片", axis=alt.Axis(tickMinStep=1))
         y = alt.Y("深度:Q", title="蝕刻深度 (nm)", scale=alt.Scale(zero=False))
         # 線用固定顏色各畫一條，不和點共用顏色 scale（共用的話圖例會混在一起）
         lines = [alt.Chart(long[long["線"] == name]).mark_line(strokeWidth=2, color=color).encode(x=x, y=y)

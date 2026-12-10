@@ -28,7 +28,7 @@ import paho.mqtt.client as mqtt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 import fabbus  # noqa: E402
-from dispatcher import Dispatcher, utc_now  # noqa: E402
+from dispatcher import Dispatcher, ToolGroupDispatcher, utc_now  # noqa: E402
 from fab_client import FabClient, FabError  # noqa: E402
 from rules import DEFAULT_RULE, RULES  # noqa: E402
 
@@ -206,6 +206,7 @@ def main(argv=None):
     parser.add_argument("--equipment-api", default="http://127.0.0.1:8084", help="模擬機台的控制介面（代替 AMHS）")
     parser.add_argument("--r2r", default="http://127.0.0.1:8087")
     parser.add_argument("--equipment-id", default="ETCH-DEMO-01")
+    parser.add_argument("--secondary-equipment-api", help="ETCH-DEMO-02 的模擬機台控制網址（需要 RabbitMQ）")
     parser.add_argument("--rule", default=DEFAULT_RULE, choices=RULES)
     parser.add_argument("--enabled", action="store_true", help="啟動時就打開自動派工")
     parser.add_argument("--pm-every", type=int, default=0, help="每幾批做一次 PM，0 = 不排")
@@ -214,6 +215,8 @@ def main(argv=None):
     parser.add_argument("--log", help="派工事件另外附加到這個 JSONL 檔")
     parser.add_argument("--amqp", help="RabbitMQ 的 AMQP URL：事件同時發到 fab.events，呼叫 MES／R2R 改走 RPC")
     args = parser.parse_args(argv)
+    if args.secondary_equipment_api and not args.amqp:
+        parser.error("雙機台需要 --amqp")
     token, mes_token = os.environ.get("DISPATCH_SERVICE_TOKEN", ""), os.environ.get("MES_SERVICE_TOKEN", "")
     if len(token) < 32 or (len(mes_token) < 32 and not args.amqp):
         print("需要設定 DISPATCH_SERVICE_TOKEN 與 MES_SERVICE_TOKEN（至少 32 字元；有 --amqp 時不需要 MES_SERVICE_TOKEN）",
@@ -221,13 +224,19 @@ def main(argv=None):
         return 2
     # 有 RabbitMQ 時呼叫 MES 與 R2R 走 RPC（dispatch 帳號，broker 驗證身分），不需要它們的 token
     rpc = fabbus.RpcClient(args.amqp, "dispatch-rpc", log=print) if args.amqp else None
-    fab = FabClient(args.mes, args.equipment_api, args.r2r, mes_token, os.environ.get("R2R_SERVICE_TOKEN", ""), rpc=rpc)
-    dispatcher = Dispatcher(fab, args.equipment_id, args.rule, args.enabled, args.pm_every, args.pm_seconds)
+    def tool(equipment_id, url):
+        client = FabClient(args.mes, url, args.r2r, mes_token, os.environ.get("R2R_SERVICE_TOKEN", ""),
+                           rpc=rpc, equipment_id=equipment_id if args.secondary_equipment_api else None)
+        return Dispatcher(client, equipment_id, args.rule, args.enabled, args.pm_every, args.pm_seconds,
+                          progress=lambda message: print(f"  {equipment_id}: {message}"))
+
+    primary = tool(args.equipment_id, args.equipment_api)
+    dispatcher = (ToolGroupDispatcher([primary, tool("ETCH-DEMO-02", args.secondary_equipment_api)])
+                  if args.secondary_equipment_api else primary)
     host, _, port = args.broker.rpartition(":")
     http_host, _, http_port = args.http.rpartition(":")
     service = DispatchService(host or "localhost", int(port), dispatcher, token, (http_host or "127.0.0.1", int(http_port)),
                               args.interval, args.log, amqp=args.amqp)
-    dispatcher.progress = lambda message: print(f"  {message}")
 
     done = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: done.set())

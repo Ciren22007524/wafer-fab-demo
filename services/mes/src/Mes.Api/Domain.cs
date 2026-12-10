@@ -34,8 +34,9 @@ public static class Routes
 public sealed record Lot(
     string LotId, string CarrierId, string Product, string RouteId, int StepIndex, string State,
     IReadOnlyList<string> WaferIds, bool PauseRequested, string CreatedAt, string UpdatedAt,
-    int Priority = LotService.DefaultPriority, string? DueAt = null, string? WaitingSince = null)
+    int Priority = LotService.DefaultPriority, string? DueAt = null, string? WaitingSince = null, string? SelectedEquipmentId = null)
 {
+    public string? EquipmentId => SelectedEquipmentId ?? Step?.EquipmentId;
     public Route Route => Routes.All[RouteId];
     public RouteStep? Step => StepIndex < Route.Steps.Count ? Route.Steps[StepIndex] : null;
 }
@@ -53,7 +54,7 @@ public sealed record HistoryEntry(
 /// <summary>待送給 EAP 的指令（outbox）：和造成它的狀態變更在同一個交易寫入，由背景依序送出。</summary>
 public sealed record OutboxItem(
     long Id, string LotId, string Command, string? Payload, string Status, int Attempts, string CreatedAt,
-    string NextAttemptAt, string? LastError, string? CompletedAt);
+    string NextAttemptAt, string? LastError, string? CompletedAt, string? EquipmentId = null);
 
 public static class OutboxCommand
 {

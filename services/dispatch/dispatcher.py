@@ -42,6 +42,7 @@ class Dispatcher:
         self.retry_after = {}  # lotId -> 時間
         self.since_pm = 0
         self.pm_until = None
+        self.equipment_state = None
         self.route_steps = None
         self.recent = deque(maxlen=50)
         self.counts = {"dispatched": 0, "failed": 0, "pms": 0}
@@ -93,7 +94,7 @@ class Dispatcher:
         """這台機台在等的批次。派工失敗冷卻中的視同不能派（和 hold 一樣列出原因）。"""
         out = []
         for lot in lots:
-            if lot["state"] != "WAITING" or lot.get("equipmentId") != self.equipment_id:
+            if lot["state"] != "WAITING" or self.equipment_id not in lot.get("eligibleEquipmentIds", [lot.get("equipmentId")]):
                 continue
             cooling = self.retry_after.get(lot["lotId"], 0) > now
             out.append(Candidate(
@@ -136,7 +137,7 @@ class Dispatcher:
             if lot is None:
                 del self.started[lot_id]
                 continue
-            if lot["state"] == "RUNNING" or (lot["state"] == "WAITING" and lot.get("operation") == operation):
+            if lot["state"] in ("RUNNING", "WAITING") and lot.get("operation") == operation:
                 continue
             elapsed = now - started
             old = self.step_seconds.get(operation)
@@ -157,8 +158,10 @@ class Dispatcher:
         if not self.enabled:
             return events
         if any(l["state"] == "RUNNING" and l.get("equipmentId") == self.equipment_id for l in lots):
+            self.equipment_state = "RUNNING"
             return events
         state = self.fab.equipment_state()
+        self.equipment_state = state["processState"]
         carrier = state["loadPort"]["carrier"]
         if state["processState"] != "IDLE" or (carrier and carrier.get("accessStatus") == "IN_ACCESS"):
             return events
@@ -176,6 +179,7 @@ class Dispatcher:
             self.retry_after[lot["lotId"]] = now + RETRY_SECONDS
             self.counts["failed"] += 1
             return events + [self._event("DISPATCH_FAILED", lot=lot, reason=str(error), queue=queue[:QUEUE_IN_EVENT])]
+        self.equipment_state = "RUNNING"
         self.started[lot["lotId"]] = (lot["operation"], now)
         self.retry_after.pop(lot["lotId"], None)
         self.since_pm += 1
@@ -198,3 +202,57 @@ class Dispatcher:
             event["queue"] = queue
         self.recent.appendleft(event)
         return event
+
+
+class ToolGroupDispatcher:
+    """同一服務共用 MES 等待佇列。逐台讀取最新批次，PM 與重試冷卻各自管理。"""
+
+    def __init__(self, tools):
+        self.tools = tuple(tools)
+        self.fab = self.tools[0].fab
+        self.recent = deque(maxlen=50)
+
+    @property
+    def counts(self):
+        return {key: sum(tool.counts[key] for tool in self.tools) for key in self.tools[0].counts}
+
+    def describe_config(self):
+        return self.tools[0].describe_config()
+
+    def configure(self, enabled=None, rule=None, pm_every=None, pm_seconds=None):
+        changed = [tool.configure(enabled, rule, pm_every, pm_seconds) for tool in self.tools]
+        self.recent.appendleft(changed[0])
+        return changed[0]
+
+    def config(self):
+        config = self.tools[0].config()
+        config["tools"] = [
+            {"equipmentId": tool.equipment_id, "state": tool.equipment_state, **tool.config()}
+            for tool in self.tools
+        ]
+        return config
+
+    def queue(self, lots):
+        rows = {}
+        for tool in self.tools:
+            for row in tool.queue(lots):
+                current = rows.get(row["lotId"])
+                if current is None or (current["rank"] is None and row["rank"] is not None):
+                    rows[row["lotId"]] = row
+        ordered = sorted(rows.values(), key=lambda row: (row["rank"] is None, row["rank"] or 0))
+        for number, row in enumerate((r for r in ordered if r["rank"] is not None), start=1):
+            row["rank"] = number
+        return ordered
+
+    def tick(self):
+        events = []
+        for tool in self.tools:
+            try:
+                events.extend(tool.tick())
+            except FabError as error:
+                reason = str(error)
+                if tool.equipment_state != "UNAVAILABLE":
+                    events.append(tool._event("TOOL_UNAVAILABLE", reason=reason))
+                tool.equipment_state = "UNAVAILABLE"
+        self.recent.extendleft(events)
+        return events

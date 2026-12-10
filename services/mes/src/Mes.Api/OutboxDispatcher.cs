@@ -57,8 +57,8 @@ public sealed class OutboxDispatcher(LotService lots, IEapCommands eap, Action<s
             {
                 var commandId = FormattableString.Invariant($"mes-outbox-{item.Id}");
                 var reply = item.Command == OutboxCommand.Register
-                    ? await eap.RegisterAsync(item.Payload!, cancellation, commandId)
-                    : await eap.CommandAsync(item.Command, item.LotId, cancellation, commandId);
+                    ? await eap.RegisterAsync(item.Payload!, cancellation, commandId, item.EquipmentId)
+                    : await eap.CommandAsync(item.Command, item.LotId, cancellation, commandId, item.EquipmentId);
                 sent++;
                 if (reply.Ok || reply.AlreadyDone)
                 {

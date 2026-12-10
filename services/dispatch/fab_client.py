@@ -22,9 +22,10 @@ TRACK_IN_TIMEOUT = 30.0  # track-in 要等 R2R 與機台開工
 
 class FabClient:
     def __init__(self, mes="http://127.0.0.1:8086", equipment="http://127.0.0.1:8084", r2r="http://127.0.0.1:8087",
-                 mes_token="", r2r_token="", timeout=5, sleep=time.sleep, clock=time.monotonic, rpc=None):
+                 mes_token="", r2r_token="", timeout=5, sleep=time.sleep, clock=time.monotonic, rpc=None, equipment_id=None):
         self.mes, self.equipment, self.r2r = mes, equipment, r2r
         self.rpc = rpc
+        self.equipment_id = equipment_id
         self.mes_token, self.r2r_token = mes_token, r2r_token
         self.timeout = timeout
         self._sleep, self._clock = sleep, clock
@@ -50,12 +51,13 @@ class FabClient:
         return json.loads(text) if text.strip() else None
 
     def _rpc(self, target, operation, args=None, timeout=None):
+        import pika
         import fabbus  # 只有 RPC 模式才需要（pika）
         try:
             return self.rpc.call(target, operation, args or {}, timeout=timeout)
         except fabbus.RpcError as error:
             raise FabError(f"{target} {operation} → {error.error} {error.detail or ''}".rstrip()) from None
-        except (fabbus.BusError, OSError) as error:
+        except (fabbus.BusError, OSError, pika.exceptions.AMQPError) as error:
             raise FabError(f"{target} {operation} 連不上（{error}）") from None
 
     def mes_call(self, method, path, body=None):
@@ -80,7 +82,10 @@ class FabClient:
 
     def track_in(self, lot_id):
         if self.rpc:
-            return self._rpc(MES_RPC, "lot.track-in", {"lotId": lot_id}, timeout=TRACK_IN_TIMEOUT)
+            args = {"lotId": lot_id}
+            if self.equipment_id is not None:
+                args["equipmentId"] = self.equipment_id
+            return self._rpc(MES_RPC, "lot.track-in", args, timeout=TRACK_IN_TIMEOUT)
         return self.mes_call("POST", f"lots/{lot_id}/track-in")
 
     def equipment_state(self):
@@ -108,7 +113,10 @@ class FabClient:
         """把 WAITING 的批次送上機台：取下 load port 上的 FOUP → 放上這批的 FOUP → 等 EAP 比對 → MES track-in。"""
         lot_id = lot["lotId"]
         self.wait("MES 把批次登記給 EAP",
-                  lambda: not [o for o in self.pending_outbox() if o["lotId"] == lot_id])
+                  lambda: not [o for o in self.pending_outbox() if o["lotId"] == lot_id
+                               and (self.equipment_id is None or o.get("equipmentId") in (None, self.equipment_id))])
+        if self.equipment_id is not None:
+            self._rpc(MES_RPC, "lot.prepare", {"lotId": lot_id, "equipmentId": self.equipment_id})
         carrier = self.equipment_state()["loadPort"]["carrier"]
         if carrier:
             if carrier["accessStatus"] == "IN_ACCESS":

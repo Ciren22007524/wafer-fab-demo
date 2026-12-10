@@ -293,6 +293,23 @@ def services(args, status):
         return bool(health is not None and (not equipment_online or health.get("online") is True)
                     and (args.rabbitmq == "off" or health.get("rpc") is True))
 
+    secondary_control = "http://127.0.0.1:8096"
+    secondary_eap = "http://127.0.0.1:8097"
+    second_tool = []
+    if args.dual_tools:
+        second_tool = [
+            Service("equipment-02", dotnet + ["services/eap/src/Equipment.Simulator", "--", "--port", "5001",
+                    "--control", secondary_control, "--equipment-id", "ETCH-DEMO-02", "--tick-ms", str(args.tick_ms)],
+                    lambda: http_json(f"{secondary_control}/state") is not None,
+                    ports=[5001, 8096], url=f"{secondary_control}/state"),
+            Service("eap-02", dotnet + ["services/eap/src/Eap.Host", "--", "--port", "5001", "--mqtt", broker,
+                    "--command-url", secondary_eap, "--equipment-id", "ETCH-DEMO-02",
+                    "--wafer-map-dir", str(OUT / "wafer-maps-02")] + amqp("eap"),
+                    lambda: ready_http(8097, equipment_online=True)
+                    and status.online("fab/etch/ETCH-DEMO-02/status", "eap.ETCH-DEMO-02"),
+                    ports=[8097], url=f"{secondary_eap}/health"),
+        ]
+
     listed = rabbitmq + [
         Service("broker", [py, "services/fdc/dev_broker.py", "--port", str(BROKER_PORT)],
                 lambda: port_open(BROKER_PORT), ports=[BROKER_PORT], url=f"mqtt://127.0.0.1:{BROKER_PORT}"),
@@ -303,6 +320,7 @@ def services(args, status):
                 lambda: ready_http(args.eap_port, equipment_online=True)
                 and status.online("fab/etch/ETCH-DEMO-01/status", "eap.ETCH-DEMO-01"),
                 ports=[args.eap_port], url=f"{eap_url}/health"),
+        *second_tool,
         Service("fdc", [py, "services/fdc/fdc_service.py", "--broker", broker, "--baseline", str(args.baseline),
                         "--log", str(OUT / "fdc-events.jsonl")] + amqp("fdc"),
                 lambda: status.online("fab/fdc/status", "fdc")),
@@ -314,12 +332,13 @@ def services(args, status):
                 lambda: ready_http(8087) and status.online("fab/r2r/status", "r2r"),
                 ports=[8087], url="http://127.0.0.1:8087/health"),
         Service("mes", dotnet + ["services/mes/src/Mes.Api", "--", "--mqtt", broker, "--db", str(OUT / "mes.db"),
-                                 "--r2r-url", "http://127.0.0.1:8087", "--eap-url", eap_url] + amqp("mes"),
+                                 "--r2r-url", "http://127.0.0.1:8087", "--eap-url", eap_url] + amqp("mes")
+                                 + (["--dual-tools"] if args.dual_tools else []),
                 lambda: ready_http(8086), ports=[8086], url="http://127.0.0.1:8086/health"),
         Service("dispatch", [py, "services/dispatch/dispatch_service.py", "--broker", broker, "--http", "127.0.0.1:8088",
                              "--pm-every", str(args.pm_every), "--pm-seconds", str(args.pm_seconds),
                              "--log", str(OUT / "dispatch-events.jsonl")] + (["--enabled"] if args.dispatch else [])
-                + amqp("dispatch"),
+                + amqp("dispatch") + (["--secondary-equipment-api", secondary_control] if args.dual_tools else []),
                 lambda: http_json("http://127.0.0.1:8088/health") is not None
                 and status.online("fab/dispatch/status", "dispatch"),
                 ports=[8088], url="http://127.0.0.1:8088/health"),
@@ -348,12 +367,15 @@ def main(argv=None):
     parser.add_argument("--tick-ms", type=int, default=300, help="模擬機台每個動作的間隔")
     parser.add_argument("--baseline", type=int, default=8, help="FDC Phase I 的筆數")
     parser.add_argument("--skip-build", action="store_true", help="不先建置 .NET 專案")
+    parser.add_argument("--dual-tools", action="store_true", help="啟動兩台蝕刻機共用派工佇列（需要 RabbitMQ）")
     parser.add_argument("--dispatch", action="store_true", help="啟動時就打開自動派工（預設關閉，可在儀表板打開）")
     parser.add_argument("--pm-every", type=int, default=6, help="自動派工時每幾批做一次 PM，0 = 不排")
     parser.add_argument("--pm-seconds", type=float, default=30, help="PM 停機秒數")
     parser.add_argument("--rabbitmq", choices=["auto", "docker", "external", "off"], default="auto",
                         help="RabbitMQ：auto＝有 Docker 就用 Docker 啟動；external＝連到已經在跑的 broker；off＝不用")
     args = parser.parse_args(argv)
+    if args.fresh and args.output_dir.resolve() != OUT:
+        parser.error("--fresh 僅用於預設展示目錄；測試可指定新的 --output-dir")
     OUT = args.output_dir.resolve()
     LOGS = OUT / "logs"
     sys.stdout.reconfigure(line_buffering=True, errors="replace")  # 導到檔案時即時輸出；主控台編碼不支援的符號不讓它當掉
@@ -379,6 +401,8 @@ def main(argv=None):
 
     print("建置")
     args.rabbitmq = resolve_rabbitmq(args.rabbitmq)
+    if args.dual_tools and args.rabbitmq == "off":
+        parser.error("--dual-tools 需要 RabbitMQ")
     prepare_rabbitmq(args.rabbitmq)
     if args.rabbitmq != "off":
         env["FAB_AMQP_URL"] = amqp_url("dashboard")  # 儀表板改從 RabbitMQ 看
@@ -390,6 +414,9 @@ def main(argv=None):
     try:
         status = Readiness(args.rabbitmq != "off")
         planned = services(args, status)
+        ports = [port for service in planned for port in service.ports]
+        if len(ports) != len(set(ports)):
+            parser.error("服務連接埠重複")
         busy = [f"{s.name}:{p}" for s in planned for p in s.ports if port_open(p)]
         if busy:
             raise SystemExit(f"連接埠已被占用：{', '.join(busy)}（上次的服務還在跑？）")

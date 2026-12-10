@@ -98,7 +98,7 @@ public sealed class EventIntake(LotService lots, string host, int port, Action<s
         if (root.ValueKind != JsonValueKind.Object)
             return false;
         if (topic.EndsWith("/events", StringComparison.Ordinal) && Str(root, "eventId") is { } eventId && Str(root, "kind") is { } kind)
-            return lots.ApplyEapEvent(eventId, kind, Str(root, "lotId"));
+            return lots.ApplyEapEvent(eventId, kind, Str(root, "lotId"), Str(root, "equipmentId"), Str(root, "ppid"));
         return false;
     }
 

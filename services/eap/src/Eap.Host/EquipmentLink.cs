@@ -9,6 +9,7 @@ namespace Eap.Host;
 
 public sealed record EapOptions
 {
+    public string EquipmentId { get; init; } = EquipmentInfo.EquipmentId;
     public string EquipmentHost { get; init; } = "127.0.0.1";
     public int EquipmentPort { get; init; } = EquipmentInfo.HsmsPort;
     public ushort DeviceId { get; init; } = EquipmentInfo.DeviceId;
@@ -53,7 +54,8 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
 {
     private readonly IEventSink events = sink ?? new LogEventSink(log);
     private readonly EventSequencer sequence = sequencer ?? new EventSequencer();
-    private EventTranslator Translator => new(EquipmentInfo.EquipmentId, sequence);
+    public string EquipmentId => options.EquipmentId;
+    private EventTranslator Translator => new(EquipmentId, sequence);
     private readonly Lock gate = new();
     private SecsGem? current;
     private TaskCompletionSource<EquipmentStatus> online = NewOnline();
@@ -177,11 +179,11 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
             }
             log.Event("eap.online", new()
             {
-                ["equipmentId"] = EquipmentInfo.EquipmentId, ["controlState"] = status.ControlState.ToString(),
+                ["equipmentId"] = EquipmentId, ["controlState"] = status.ControlState.ToString(),
                 ["processState"] = status.ProcessState.ToString(), ["ppid"] = status.CurrentPpid,
                 ["chuckTemperature"] = status.ChuckTemperature, ["lotId"] = status.LotId, ["onlineCount"] = OnlineCount,
             });
-            sequence.Publish(events, () => sequence.Next(EquipmentInfo.EquipmentId, EventKind.Connection, DateTimeOffset.UtcNow) with
+            sequence.Publish(events, () => sequence.Next(EquipmentId, EventKind.Connection, DateTimeOffset.UtcNow) with
             {
                 Connected = true, LotId = status.LotId, Ppid = status.CurrentPpid,
                 ProcessState = status.ProcessState.ToString().ToUpperInvariant(),
@@ -208,7 +210,7 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
             await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             log.Event("eap.offline", new() { ["reachedOnline"] = reached });
             if (reached)
-                sequence.Publish(events, () => sequence.Next(EquipmentInfo.EquipmentId, EventKind.Connection, DateTimeOffset.UtcNow) with { Connected = false });
+                sequence.Publish(events, () => sequence.Next(EquipmentId, EventKind.Connection, DateTimeOffset.UtcNow) with { Connected = false });
         }
         return reached;
     }
@@ -282,7 +284,7 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
             {
                 using var reply = await SendAsync(new SecsMessage(1, 1, true) { Name = "AreYouThere" }, cancellation);
                 failures = 0;
-                sequence.Publish(events, () => sequence.Next(EquipmentInfo.EquipmentId, EventKind.Heartbeat, DateTimeOffset.UtcNow));
+                sequence.Publish(events, () => sequence.Next(EquipmentId, EventKind.Heartbeat, DateTimeOffset.UtcNow));
             }
             catch (SecsException) when (++failures < options.HeartbeatFailureLimit)
             {

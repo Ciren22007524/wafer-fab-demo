@@ -35,7 +35,7 @@ public static class ControlApi
             lock (server.State.Sync)
                 return Results.Json(new
                 {
-                    notice = Notice, equipmentId = EquipmentInfo.EquipmentId,
+                    notice = Notice, equipmentId = server.EquipmentId,
                     processState = server.State.ProcessState.ToString().ToUpperInvariant(),
                     lotId = server.State.LotId, ppid = server.State.CurrentPpid, fault = server.Process.Fault,
                     communicating = server.State.Communicating, spooled = server.SpooledCount,

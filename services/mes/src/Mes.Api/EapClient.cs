@@ -21,8 +21,8 @@ public sealed record EapReply(int Status, string? Error, int? Hcack, string? Rea
 
 public interface IEapCommands
 {
-    Task<EapReply> RegisterAsync(string payload, CancellationToken cancellation, string? commandId = null);
-    Task<EapReply> CommandAsync(string command, string lotId, CancellationToken cancellation, string? commandId = null);
+    Task<EapReply> RegisterAsync(string payload, CancellationToken cancellation, string? commandId = null, string? equipmentId = null);
+    Task<EapReply> CommandAsync(string command, string lotId, CancellationToken cancellation, string? commandId = null, string? equipmentId = null);
 }
 
 /// <summary>呼叫 EAP 的 HTTP 指令 API（services/eap 的 CommandApi）。</summary>
@@ -35,10 +35,10 @@ public sealed class EapClient(HttpClient http) : IEapCommands
         return http;
     }
 
-    public Task<EapReply> RegisterAsync(string payload, CancellationToken cancellation, string? commandId = null) =>
+    public Task<EapReply> RegisterAsync(string payload, CancellationToken cancellation, string? commandId = null, string? equipmentId = null) =>
         PostAsync("lots", new StringContent(payload, Encoding.UTF8, "application/json"), cancellation);
 
-    public Task<EapReply> CommandAsync(string command, string lotId, CancellationToken cancellation, string? commandId = null) =>
+    public Task<EapReply> CommandAsync(string command, string lotId, CancellationToken cancellation, string? commandId = null, string? equipmentId = null) =>
         PostAsync($"commands/{command.ToLowerInvariant()}", JsonContent.Create(new { lotId }), cancellation);
 
     private async Task<EapReply> PostAsync(string path, HttpContent content, CancellationToken cancellation)

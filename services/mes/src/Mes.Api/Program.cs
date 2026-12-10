@@ -63,7 +63,7 @@ catch (Exception error) when (error is IOException or UnauthorizedAccessExceptio
 using var cancellation = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancellation.Cancel(); };
 
-var lots = new LotService(database);
+var lots = new LotService(database, dualTools: amqp is not null && args.Contains("--dual-tools"));
 var rpcUri = amqp is null ? null : new Uri(amqp);
 var rpcClient = rpcUri is null ? null : new RpcClient(rpcUri);
 using var http = rpcClient is null ? EapClient.CreateHttp(eapUrl, eapToken) : null;
@@ -89,22 +89,22 @@ using var r2rHttp = r2rUrl is not null && rpcClient is null ? R2rClient.CreateHt
 IR2rAdvisor? r2r = r2rUrl is null ? null
     : rpcClient is not null ? new R2rRpcAdvisor(rpcClient) : new R2rClient(r2rHttp!);
 
+var trackIn = new TrackInService(lots, eap, r2r, Log);
 RpcServer? rpcServer = null;
 if (rpcUri is not null)
 {
-    var handler = new MesRpc(lots, new TrackInService(lots, eap, r2r, Log));
+    var handler = new MesRpc(lots, trackIn);
     rpcServer = new RpcServer(rpcUri, "mes.rpc", new HashSet<string> { "dispatch" }, handler.HandleAsync,
         message => Log("mes.rpc", new() { ["detail"] = message }));
 }
 
-var api = MesApi.Create(lots, eap, url, token,
+var api = MesApi.Create(lots, trackIn, url, token,
     () => new
     {
         service = "mes", mqtt = intake?.Connected, applied = intake?.Applied,
         amqp = amqp is null ? (bool?)null : consumers.All(c => c.Connected), amqpApplied = amqp is null ? (long?)null : consumers.Sum(c => c.Applied),
         rpc = rpcServer?.Connected, pendingOutbox = lots.Outbox(OutboxStatus.Pending).Count, r2r = r2rUrl,
-    },
-    Log, r2r);
+    });
 await api.StartAsync(cancellation.Token);
 Log("mes.start", new() { ["url"] = url, ["db"] = Path.GetFullPath(database), ["eap"] = eapUrl, ["mqtt"] = amqp is null ? mqtt : null, ["r2r"] = r2rUrl, ["amqp"] = amqp is not null,
     ["signalSources"] = string.Join(",", sources.Senders) });
