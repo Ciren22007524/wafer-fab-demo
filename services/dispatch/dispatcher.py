@@ -145,7 +145,7 @@ class Dispatcher:
             self.step_seconds[operation] = elapsed if old is None else (1 - STEP_TIME_WEIGHT) * old + STEP_TIME_WEIGHT * elapsed
             del self.started[lot_id]
 
-    def tick(self):
+    def tick(self, peer_tools=None):
         """檢查一次，回傳這次產生的事件。"""
         now = self.clock()
         lots = self.fab.lots()
@@ -186,13 +186,13 @@ class Dispatcher:
         except FabError as error:
             self.retry_after[lot["lotId"]] = now + RETRY_SECONDS
             self.counts["failed"] += 1
-            return events + [self._event("DISPATCH_FAILED", lot=lot, reason=str(error), queue=queue[:QUEUE_IN_EVENT], shadow=shadow)]
+            return events + [self._event("DISPATCH_FAILED", lot=lot, reason=str(error), queue=queue[:QUEUE_IN_EVENT], shadow=shadow, peer_tools=peer_tools)]
         self.equipment_state = "RUNNING"
         self.started[lot["lotId"]] = (lot["operation"], now)
         self.retry_after.pop(lot["lotId"], None)
         self.since_pm += 1
         self.counts["dispatched"] += 1
-        return events + [self._event("DISPATCHED", lot=lot, reason=chosen["reason"], queue=queue[:QUEUE_IN_EVENT], shadow=shadow)]
+        return events + [self._event("DISPATCHED", lot=lot, reason=chosen["reason"], queue=queue[:QUEUE_IN_EVENT], shadow=shadow, peer_tools=peer_tools)]
 
     def _start_pm(self, now):
         for chamber in PM_CHAMBERS:
@@ -201,13 +201,15 @@ class Dispatcher:
         self.counts["pms"] += 1
         return self._event("PM_STARTED", reason=f"已做 {self.since_pm} 批，PM {self.pm_seconds:.0f} 秒（{'、'.join(PM_CHAMBERS)} 清潔、R2R 重設）")
 
-    def _event(self, kind, lot=None, reason=None, queue=None, shadow=None):
+    def _event(self, kind, lot=None, reason=None, queue=None, shadow=None, peer_tools=None):
         event = {"dispatchEventId": str(uuid.uuid4()), "kind": kind, "at": utc_now(), "equipmentId": self.equipment_id,
                  "rule": self.rule, "reason": reason}
         if lot is not None:
             event.update(lotId=lot["lotId"], operation=lot["operation"], priority=lot.get("priority"), dueAt=lot.get("dueAt"))
         if queue is not None:
             event["queue"] = queue
+        if peer_tools:
+            event["peerTools"] = peer_tools
         if shadow is not None:
             event["apsShadow"] = shadow
         self.recent.appendleft(event)
@@ -259,7 +261,10 @@ class ToolGroupDispatcher:
         for tool in self.tools:
             previous_state = tool.equipment_state
             try:
-                events.extend(tool.tick())
+                peers = [{"equipmentId": peer.equipment_id,
+                          "inPm": peer.pm_until is not None and peer.clock() < peer.pm_until}
+                         for peer in self.tools if peer is not tool]
+                events.extend(tool.tick(peer_tools=peers))
             except FabError as error:
                 reason = str(error)
                 if previous_state != "UNAVAILABLE":

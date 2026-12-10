@@ -49,7 +49,9 @@ public sealed partial class LotService
             state TEXT NOT NULL,
             source TEXT NOT NULL,
             detail TEXT,
-            ref_id TEXT
+            ref_id TEXT,
+            equipment_id TEXT,
+            ppid TEXT
         );
         CREATE INDEX IF NOT EXISTS history_lot ON history (lot_id, id);
         CREATE TABLE IF NOT EXISTS outbox (
@@ -96,6 +98,12 @@ public sealed partial class LotService
         using (var info = Command(db, null, "SELECT name FROM pragma_table_info('outbox') WHERE name = 'equipment_id'"))
             if (info.ExecuteScalar() is null)
                 Execute(db, null, "ALTER TABLE outbox ADD COLUMN equipment_id TEXT;");
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('history') WHERE name = 'equipment_id'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE history ADD COLUMN equipment_id TEXT;");
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('history') WHERE name = 'ppid'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE history ADD COLUMN ppid TEXT;");
         Execute(db, null, "DELETE FROM processed_messages WHERE at < $cutoff",
             ("$cutoff", (clock.GetUtcNow() - ProcessedRetention).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
     }
@@ -192,10 +200,11 @@ public sealed partial class LotService
     }
 
     private void AddHistory(SqliteConnection db, SqliteTransaction tx, Lot lot, string action, string source, string? detail,
-        string? refId = null, string? operation = null) =>
+        string? refId = null, string? operation = null, string? equipmentId = null, string? ppid = null) =>
         Execute(db, tx, """
-            INSERT INTO history (lot_id, at, action, operation, state, source, detail, ref_id)
-            VALUES ($lot, $now, $action, $op, $state, $source, $detail, $ref)
+            INSERT INTO history (lot_id, at, action, operation, state, source, detail, ref_id, equipment_id, ppid)
+            VALUES ($lot, $now, $action, $op, $state, $source, $detail, $ref, $equipment, $ppid)
             """, ("$lot", lot.LotId), ("$now", Now()), ("$action", action), ("$op", operation ?? lot.Step?.Operation),
-            ("$state", lot.State), ("$source", source), ("$detail", detail), ("$ref", refId));
+            ("$state", lot.State), ("$source", source), ("$detail", detail), ("$ref", refId),
+            ("$equipment", equipmentId), ("$ppid", ppid));
 }

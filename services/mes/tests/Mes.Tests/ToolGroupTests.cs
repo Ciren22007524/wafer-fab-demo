@@ -22,8 +22,35 @@ public sealed class ToolGroupTests
         Assert.Equal(OutboxCommand.Pause, pause.Command);
         Assert.Equal("ETCH-DEMO-02", pause.EquipmentId);
         Assert.True(lots.ApplyEapEvent("finished", "PROCESS_COMPLETED", created.LotId, "ETCH-DEMO-02", "ET-DEMO-A"));
+        var tracks = lots.History(created.LotId).Where(h => h.Action is "TRACK_IN" or "TRACK_OUT").ToArray();
+        Assert.Equal(2, tracks.Length);
+        Assert.All(tracks, h => Assert.Equal(("1100-MAIN-ETCH", "ETCH-DEMO-02", "ET-DEMO-A"),
+            (h.Operation, h.EquipmentId, h.Ppid)));
         var next = lots.GetLot(created.LotId)!;
         Assert.Equal("1200-OVER-ETCH", next.Step!.Operation);
         Assert.Equal(["ETCH-DEMO-01", "ETCH-DEMO-02"], lots.EligibleEquipment(next));
     }
+
+    [Fact]
+    public void Existing_history_rows_survive_the_metadata_migration()
+    {
+        using var database = new TempDatabase();
+        var original = database.Open();
+        original.CreateLot(new("LOT-LEGACY", "FOUP-LEGACY", null, 3, null, null));
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={database.Path}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "ALTER TABLE history DROP COLUMN equipment_id; ALTER TABLE history DROP COLUMN ppid;";
+            command.ExecuteNonQuery();
+        }
+        var upgraded = database.Open();
+        var legacy = Assert.Single(upgraded.History("LOT-LEGACY"));
+        Assert.Equal("CREATE", legacy.Action);
+        Assert.Null(legacy.EquipmentId);
+        upgraded.TrackIn("LOT-LEGACY", "1100-MAIN-ETCH", "API");
+        var started = Assert.Single(upgraded.History("LOT-LEGACY"), entry => entry.Action == "TRACK_IN");
+        Assert.Equal(("ETCH-DEMO-01", "ET-DEMO-A"), (started.EquipmentId, started.Ppid));
+    }
+
 }

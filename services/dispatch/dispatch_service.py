@@ -3,12 +3,14 @@ import argparse
 import hmac
 import json
 import os
+import re
 import signal
 import sys
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 import fabbus  # noqa: E402
@@ -26,6 +28,7 @@ class DispatchService:
             raise ValueError("dispatch service token must contain at least 32 characters")
         self.dispatcher, self.token, self.interval, self.echo = dispatcher, token, interval, echo
         self.lock = threading.Lock()
+        self.log_lock = threading.Lock()
         self.stopping = threading.Event()
         self.last_error = None
         self.log_file = Path(log_file) if log_file else None
@@ -40,9 +43,28 @@ class DispatchService:
             payload = json.dumps(event, ensure_ascii=False)
             self.bus.publish(AREA, event["equipmentId"], event, message_id=event["dispatchEventId"], kind=event["kind"])
             if self.log_file:
-                with self.log_file.open("a", encoding="utf-8") as f:
+                with self.log_lock, self.log_file.open("a", encoding="utf-8") as f:
                     f.write(payload + "\n")
             self.echo(describe(event))
+
+    def lot_decisions(self, lot_id):
+        """從 JSONL 查完整批次紀錄；未啟用 JSONL 時查最近的事件。"""
+        if self.log_file is not None:
+            try:
+                records = []
+                with self.log_lock, self.log_file.open(encoding="utf-8", errors="replace") as lines:
+                    for line in lines:
+                        try:
+                            record = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(record, dict) and record.get("lotId") == lot_id:
+                            records.append(record)
+                return list(reversed(records))
+            except FileNotFoundError:
+                pass
+        with self.lock:
+            return [event for event in self.dispatcher.recent if event.get("lotId") == lot_id]
 
     # ─────────────────────────── 派工迴圈 ───────────────────────────
 
@@ -96,8 +118,20 @@ class DispatchService:
                     return
                 if self.path == "/config":
                     return self._reply(HTTPStatus.OK, d.config())
-                if self.path == "/decisions":
-                    return self._reply(HTTPStatus.OK, list(d.recent))
+                path = urlsplit(self.path)
+                if path.path == "/decisions":
+                    if not path.query:
+                        with service.lock:
+                            return self._reply(HTTPStatus.OK, list(d.recent))
+                    query = parse_qs(path.query, keep_blank_values=True)
+                    lot_ids = query.get("lotId", [])
+                    if len(lot_ids) != 1 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", lot_ids[0]):
+                        return self._reply(HTTPStatus.BAD_REQUEST, {"error": "invalid_lot_id"})
+                    try:
+                        return self._reply(HTTPStatus.OK, service.lot_decisions(lot_ids[0]))
+                    except OSError as error:
+                        service.echo(f"派工紀錄讀取失敗：{error}")
+                        return self._reply(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "decision_log_unavailable"})
                 if self.path == "/queue":
                     try:
                         lots = d.fab.lots()

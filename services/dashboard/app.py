@@ -18,6 +18,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).parent))
 from fab_ops import FAULTS, FabClient, FabError  # noqa: E402
 from fab_state import AmqpSubscriber, FabState, JsonlTail  # noqa: E402
+from lot_trace import timeline  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 AMQP_URL = os.environ.get("FAB_AMQP_URL", "amqp://dashboard:dashboard-demo-password@127.0.0.1:5672/%2Ffab")
@@ -451,20 +452,34 @@ def alarm_feed(alarms, feed):
             } for f in reversed(feed)]), hide_index=True, width="stretch", height=260)
 
 
-def lot_history(lots):
-    if not lots:
-        return
-    with st.expander("批次履歷（MES）"):
-        choice = st.selectbox("批號", [lot["lotId"] for lot in sorted(lots, key=lambda l: l["updatedAt"], reverse=True)])
-        try:
-            rows = fab.history(choice)
-        except FabError as error:
-            st.error(str(error))
-            return
-        st.dataframe(pd.DataFrame([{
-            "時間": short_time(h["at"]), "動作": h["action"], "站點": h.get("operation") or "", "來源": h.get("source") or "",
-            "內容": h.get("detail") or "",
-        } for h in reversed(rows)]), hide_index=True, width="stretch", height=300)
+def lot_history():
+    with st.expander("批次追溯"):
+        with st.form("lot-trace"):
+            lot_id = st.text_input("批號", placeholder="LOT-1001").strip()
+            submitted = st.form_submit_button("查詢")
+        if submitted and lot_id:
+            try:
+                history = fab.history(lot_id)
+            except FabError as error:
+                st.session_state.pop("lot_trace_result", None)
+                st.error(str(error))
+                return
+            try:
+                decisions = fab.dispatch_decisions(lot_id)
+                dispatch_available = True
+            except FabError:
+                decisions = []
+                dispatch_available = False
+            st.session_state["lot_trace_result"] = (lot_id, timeline(history, decisions), dispatch_available)
+        if result := st.session_state.get("lot_trace_result"):
+            selected, rows, dispatch_available = result
+            st.caption(selected)
+            if not dispatch_available:
+                st.warning("派工紀錄目前無法讀取。")
+            st.dataframe(pd.DataFrame([{
+                "時間": row["at"], "來源": row["source"], "動作": row["action"], "站點": row["operation"],
+                "機台": row["equipmentId"], "配方": row["ppid"], "內容": row["detail"],
+            } for row in rows]), hide_index=True, width="stretch", height=330)
 
 
 @st.fragment(run_every=REFRESH)
@@ -493,7 +508,7 @@ def dashboard():
     with right:
         dispatch_panel(snapshot["dispatches"])
         holds_panel(lots)
-        lot_history(lots)
+        lot_history()
     alarm_feed(snapshot["alarms"], snapshot["feed"])
 
 

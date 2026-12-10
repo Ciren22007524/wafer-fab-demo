@@ -6,6 +6,7 @@ EAP 比對 FOUP 和批次 → MES track-in。下一站時先把上一站的 FOUP
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 FAULTS = {
@@ -127,8 +128,9 @@ class FabClient:
     def dispatch_queue(self):
         return self.dispatch_call("GET", "queue")
 
-    def dispatch_decisions(self):
-        return self.dispatch_call("GET", "decisions")
+    def dispatch_decisions(self, lot_id=None):
+        query = f"?{urllib.parse.urlencode({'lotId': lot_id})}" if lot_id is not None else ""
+        return self.dispatch_call("GET", f"decisions{query}")
 
     def configure_dispatch(self, **config):
         return self.dispatch_call("POST", "config", {k: v for k, v in config.items() if v is not None})
