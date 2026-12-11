@@ -107,7 +107,8 @@ class Dispatcher:
         """這台機台在等的批次。派工失敗冷卻中的視同不能派（和 hold 一樣列出原因）。"""
         out = []
         for lot in lots:
-            if lot["state"] != "WAITING" or self.equipment_id not in lot.get("eligibleEquipmentIds", [lot.get("equipmentId")]):
+            if (lot["state"] != "WAITING" or lot.get("isQualification")
+                    or self.equipment_id not in lot.get("eligibleEquipmentIds", [lot.get("equipmentId")])):
                 continue
             cooling = self.retry_after.get(lot["lotId"], 0) > now
             out.append(Candidate(

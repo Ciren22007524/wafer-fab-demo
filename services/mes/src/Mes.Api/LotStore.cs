@@ -94,6 +94,7 @@ public sealed partial class LotService
         // WAL：讀取（API 查詢）不會被寫入擋住。
         Execute(db, null, "PRAGMA journal_mode = WAL;");
         Execute(db, null, Schema);
+        Execute(db, null, QualificationSchema);
         // 加入派工欄位之前建立的資料庫：補上欄位，等待起點先用最後更新時間。
         var columns = new HashSet<string>();
         using (var info = Command(db, null, "PRAGMA table_info(lots)"))

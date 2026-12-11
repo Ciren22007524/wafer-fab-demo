@@ -153,7 +153,7 @@ class FabClient:
                 raise FabError(f"等不到：{what}")
             self._sleep(interval)
 
-    def run_lot(self, lot_id, carrier_id=None, progress=print, priority=3, due_at=None):
+    def run_lot(self, lot_id, carrier_id=None, progress=print, priority=3, due_at=None, equipment_id=None):
         """建立批次（如果還沒有）→ 放上 FOUP → track-in。批次是 WAITING 才能開工（也就是下一站）。"""
         try:
             lot = self.lot(lot_id)
@@ -172,6 +172,9 @@ class FabClient:
         self.wait("MES 把批次登記給 EAP", lambda: not self.outbox("PENDING"))
 
         state = self.equipment_state()
+        target = equipment_id or state.get("equipmentId")
+        if target and target not in lot.get("eligibleEquipmentIds", [target]):
+            raise FabError(f"{target} 目前不能加工 {lot_id}")
         if state["processState"] not in ("IDLE",):
             raise FabError(f"機台 {state['processState']}，等目前的批次做完再開工")
         carrier = state["loadPort"]["carrier"]
@@ -186,6 +189,7 @@ class FabClient:
         self.wait("EAP 比對 FOUP 和批次", lambda: ((self.equipment_state()["loadPort"]["carrier"] or {})
                                                    .get("slotMapStatus") == "VERIFICATION_OK"))
         progress("EAP 比對 FOUP ID 與 slot map：通過")
-        lot = self.mes_call("POST", f"lots/{lot_id}/track-in")
+        query = "?" + urllib.parse.urlencode({"equipmentId": equipment_id}) if equipment_id else ""
+        lot = self.mes_call("POST", f"lots/{lot_id}/track-in{query}")
         progress(f"track-in {lot['operation']}（{lot['ppid']}）")
         return lot

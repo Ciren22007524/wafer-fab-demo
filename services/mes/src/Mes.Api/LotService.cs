@@ -109,7 +109,9 @@ public sealed partial class LotService
     /// 建立批次，停在路線第一站 WAITING，並排入 REGISTER 讓 EAP 認得這個 FOUP。
     /// 冪等：同樣的 lotId 與內容再送一次回傳原本的批次（created = false）；內容不同回 409。
     /// </summary>
-    public (Lot Lot, bool Created) CreateLot(CreateLotRequest request)
+    public (Lot Lot, bool Created) CreateLot(CreateLotRequest request) => CreateLot(request, null, null);
+
+    private (Lot Lot, bool Created) CreateLot(CreateLotRequest request, long? qualificationId, string? planner)
     {
         var lotId = request.LotId ?? "";
         var carrierId = request.CarrierId ?? "";
@@ -117,8 +119,10 @@ public sealed partial class LotService
         var product = request.Product ?? DefaultProduct;
         if (!IdPattern().IsMatch(lotId) || !IdPattern().IsMatch(carrierId) || !IdPattern().IsMatch(product))
             throw new MesException(400, "invalid_lot", "lotId, carrierId and product must be 1-64 characters of letters, digits, '.', '_' or '-'");
-        if (!Routes.All.ContainsKey(routeId))
+        if (!Routes.All.ContainsKey(routeId) || (qualificationId is null && Routes.QualificationRoutes.Any(route => route.RouteId == routeId)))
             throw new MesException(400, "unknown_route", $"route {routeId} does not exist");
+        if (request.WaferCount is < 1 or > FoupSlots)
+            throw new MesException(400, "invalid_lot", $"waferCount must be 1 to {FoupSlots}");
         string[] wafers;
         if (request.WaferIds is { Length: > 0 } given)
         {
@@ -140,13 +144,15 @@ public sealed partial class LotService
             if (QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() is { } existing)
             {
                 if (existing.CarrierId == carrierId && existing.WaferIds.SequenceEqual(wafers) && existing.RouteId == routeId && existing.Product == product
-                    && existing.Priority == priority && existing.DueAt == dueAt)
+                    && existing.Priority == priority && existing.DueAt == dueAt
+                    && (qualificationId is null || FindQualification(db, tx, qualificationId.Value).Attempts.Any(a => a.LotId == lotId && a.PlannedBy == planner)))
                     return (existing, false);
                 throw new MesException(409, "lot_exists", $"lot {lotId} already exists with different content");
             }
             if (QueryLots(db, tx, "WHERE carrier_id = $carrier AND state <> $completed", ("$carrier", carrierId), ("$completed", LotState.Completed))
                 .FirstOrDefault() is { } other)
                 throw new MesException(409, "carrier_in_use", $"carrier {carrierId} is used by lot {other.LotId}");
+            var qualification = qualificationId is { } id ? SetupQualificationLot(db, tx, id) : null;
             var now = Now();
             Execute(db, tx, """
                 INSERT INTO lots (lot_id, carrier_id, product, route_id, step_index, state, wafer_ids, pause_requested, created_at, updated_at,
@@ -157,7 +163,16 @@ public sealed partial class LotService
             var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).Single();
             AddHistory(db, tx, lot, "CREATE", "API",
                 $"{wafers.Length} wafers in {carrierId}, route {routeId}, priority {priority}" + (dueAt is null ? "" : $", due {dueAt}"));
-            Enqueue(db, tx, lot, OutboxCommand.Register, RegisterPayload(lot));
+            if (qualification is not null)
+            {
+                Execute(db, tx, """
+                    INSERT INTO qualification_attempt (qualification_id, lot_id, planned_by, planned_at)
+                    VALUES ($qualification, $lot, $planner, $at)
+                    """, ("$qualification", qualification.Id), ("$lot", lotId), ("$planner", planner), ("$at", now));
+                AddHistory(db, tx, lot, "QUALIFICATION_PLANNED", "API", $"#{qualification.Id} by {planner}",
+                    equipmentId: qualification.EquipmentId, ppid: lot.Step?.Ppid);
+            }
+            Enqueue(db, tx, lot with { SelectedEquipmentId = qualification?.EquipmentId }, OutboxCommand.Register, RegisterPayload(lot));
             tx.Commit();
             Notify();
             return (lot, true);
@@ -229,17 +244,28 @@ public sealed partial class LotService
 
     public IReadOnlyList<string> EligibleEquipment(Lot lot)
     {
-        if (lot.SelectedEquipmentId is { } selected)
-            return [selected];
         if (lot.Step is not { } step)
             return [];
-        return dualTools ? [step.EquipmentId, SecondaryEquipment] : [step.EquipmentId];
+        using var db = Open();
+        if (lot.IsQualification)
+        {
+            using var command = Command(db, null, """
+                SELECT q.equipment_id FROM qualification_attempt a
+                JOIN equipment_qualification q ON q.id = a.qualification_id
+                WHERE a.lot_id = $lot AND q.released_at IS NULL
+                """, ("$lot", lot.LotId));
+            return command.ExecuteScalar() is string equipment ? [equipment] : [];
+        }
+        string[] candidates = lot.SelectedEquipmentId is { } selected ? [selected]
+            : dualTools ? [step.EquipmentId, SecondaryEquipment] : [step.EquipmentId];
+        return candidates.Where(tool => !PendingQualification(db, null, tool)).ToArray();
     }
 
     public RouteStep SelectTool(Lot lot, RouteStep step, string? equipmentId)
     {
-        var selected = equipmentId ?? lot.EquipmentId!;
-        if (!EligibleEquipment(lot).Contains(selected, StringComparer.Ordinal))
+        var eligible = EligibleEquipment(lot);
+        var selected = equipmentId ?? (lot.IsQualification ? eligible.SingleOrDefault() : lot.EquipmentId);
+        if (selected is null || !eligible.Contains(selected, StringComparer.Ordinal))
             throw new MesException(409, "equipment_not_eligible", $"{selected} cannot run {lot.LotId} at {step.Operation}");
         return step with { EquipmentId = selected };
     }

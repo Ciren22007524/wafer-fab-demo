@@ -63,6 +63,20 @@ MES 由 RabbitMQ 接收 EAP 發出的 `MAINTENANCE_RECORDED`，存入 SQLite。�
 結果依完成時間由新到舊排序，以 `limit`（預設 50，最多 200）及 `offset`（預設 0）翻頁。
 每筆回傳 `{equipmentId, report}`。批次履歷中的 FDC 訊號也會保留 `chamber` 與警報觸發時間 `sourceAt`，供異常工作台查詢同一腔體在警報前的維修。
 
+## 設備驗證與復機
+
+作業員以既有維修紀錄登錄設備待驗證。匯入舊維修紀錄可繼續用於查詢。待驗證設備從生產批的
+`eligibleEquipmentIds` 移除，MES 在手動開工和派工開工前都會檢查。在手動安排與開工前，系統不會建立或執行驗證批。
+
+| 方法 | 路徑 | 欄位與規則 |
+| --- | --- | --- |
+| GET | `/equipment/qualifications?activeOnly=true` | 查詢設備、維修工單、驗證批和簽核紀錄。省略篩選可查已復機紀錄。 |
+| POST | `/equipment/qualifications` | `{equipmentId, recordId, operator}`。設備有生產批加工、開工預約或已有待驗證工單時回 409。 |
+| POST | `/equipment/qualifications/{id}/lots` | `{lotId, carrierId, ppid, waferCount, operator}`。驗證批走一站，可選 `ET-DEMO-A` 或 `ET-DEMO-B`。 |
+| POST | `/lots/{lotId}/track-in?equipmentId=...` | 驗證批限指定設備，須從人工 HTTP 入口開工。 |
+| POST | `/equipment/qualifications/{id}/lots/{lotId}/result` | `{operator, parameter, value, lower, upper, unit, note}`。加工完成後可登錄一筆量測，以含端點上下限判定。 |
+| POST | `/equipment/qualifications/{id}/release` | `{operator, note}`。最近一批須驗證通過且沒有未解除的 lot hold，才接受復機簽核。 |
+
 ## 一致性規則
 
 - **同一個交易**：批次狀態、hold、履歷、要送給 EAP 的指令（outbox）一起寫入 SQLite。

@@ -13,7 +13,7 @@ from uuid import uuid4
 from fab import DEMO_TOKENS, ROOT, port_open
 
 sys.path.insert(0, str(ROOT / "services" / "dashboard"))
-from fab_ops import FabClient  # noqa: E402
+from fab_ops import FabClient, FabError  # noqa: E402
 from lot_trace import timeline  # noqa: E402
 
 
@@ -73,6 +73,62 @@ def exercise(client):
     expected = {"R2R_SETTINGS", "TRACK_IN", "HOLD", "EAP_PAUSE", "HOLD_RETAINED", "RELEASE", "EAP_RESUME"}
     if missing := expected - actions:
         raise RuntimeError(f"MES 履歷缺少：{sorted(missing)}")
+
+
+def exercise_qualification(client):
+    previous = "LOT-E2E-HOLD"
+    client.wait("前批次加工完成", lambda: client.lot(previous)["stepIndex"] == 1
+                and client.equipment_state()["processState"] == "IDLE")
+    client.mes_call("POST", f"lots/{previous}/holds", {"reasonCode": "ENGINEER_HOLD"})
+    equipment = "ETCH-DEMO-01"
+    qualification = client.mes_call("POST", "equipment/qualifications", {
+        "equipmentId": equipment, "recordId": "MAINT-DEMO-PM2", "operator": "worker.smoke",
+    })
+    prefix = f"equipment/qualifications/{qualification['id']}"
+    production = "LOT-E2E-PROD"
+    client.create_lot(production, "FOUP-E2E-PROD", wafer_count=2)
+    client.configure_dispatch(enabled=True)
+
+    def blocked(path, body=None, error="equipment_not_eligible"):
+        try:
+            client.mes_call("POST", path, body)
+        except FabError as exc:
+            # MES returns a human-readable reason with the status.
+            if "409" in str(exc):
+                return
+            raise
+        raise RuntimeError(f"{path} 應拒絕操作（{error}）")
+
+    blocked(f"lots/{production}/track-in")
+    release = {"operator": "engineer.smoke", "note": "確認壓力達規格"}
+    for n, measure in enumerate((45.0, 30.5), start=1):
+        lot = f"LOT-E2E-QA-{n}"
+        planned = client.mes_call("POST", f"{prefix}/lots", {
+            "lotId": lot, "carrierId": f"FOUP-E2E-QA-{n}", "ppid": "ET-DEMO-B",
+            "operator": "worker.smoke", "waferCount": 2,
+        })
+        if planned["state"] != "WAITING" or not planned["isQualification"]:
+            raise RuntimeError(f"驗證批應等待人工開工：{planned}")
+        client.wait("驗證批已完成設備登記", lambda: not client.outbox("PENDING"))
+        if client.dispatch_queue()["queue"] or client.lot(lot)["state"] != "WAITING":
+            raise RuntimeError("待驗證設備或驗證批進入自動派工")
+        blocked(f"{prefix}/release", release, "qualification_not_passed")
+        client.run_lot(lot, equipment_id=equipment)
+        client.wait("驗證批加工完成", lambda: client.lot(lot)["state"] == "COMPLETED")
+        saved = client.mes_call("POST", f"{prefix}/lots/{lot}/result", {
+            "operator": "worker.smoke", "parameter": "chamberPressure", "unit": "mTorr",
+            "value": measure, "lower": 30.0, "upper": 31.0, "note": "作業員登錄模擬量測",
+        })
+        if saved["attempts"][-1]["result"]["passed"] != (n == 2):
+            raise RuntimeError(f"驗證判定不符：{saved}")
+        if client.lot(production)["state"] != "WAITING":
+            raise RuntimeError("簽核前不得派出任何生產批")
+    released = client.mes_call("POST", f"{prefix}/release", release)
+    if released["releasedBy"] != "engineer.smoke" or len(released["attempts"]) != 2:
+        raise RuntimeError(f"復機簽核履歷不符：{released}")
+    client.wait("復機後恢復派工", lambda: any(event["kind"] == "DISPATCHED"
+                for event in client.dispatch_decisions(production)))
+    print("復機驗收通過：人工安排與開工 → 首次驗證失敗 → 再驗通過 → 人員簽核 → 恢復派工")
 
 
 def exercise_dual(client, verify_shadow, verify_q_time=False):
@@ -189,6 +245,7 @@ def main(argv=None):
                         release_expired_lot(client)
                 else:
                     exercise(client)
+                    exercise_qualification(client)
             except Exception:
                 print(log_file.read_text(encoding="utf-8"), file=sys.stderr)
                 for name in ("mes", "eap", "fdc", "dispatch", "eap-02", "equipment-02"):

@@ -18,7 +18,7 @@ public sealed class TempDatabase : IDisposable
 {
     public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"mes-test-{Guid.NewGuid():N}.db");
 
-    public LotService Open(TimeProvider? clock = null) => new(Path, clock);
+    public LotService Open(TimeProvider? clock = null, bool dualTools = false) => new(Path, clock, dualTools);
 
     public void Dispose()
     {
