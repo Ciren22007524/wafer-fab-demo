@@ -98,6 +98,10 @@ public static class MesApi
             return Results.NoContent();
         });
 
+        app.MapGet("/maintenance/records", (string? equipmentId, string? chamber, DateOnly? from, DateOnly? to,
+            DateTimeOffset? before, int? limit, int? offset) =>
+            Results.Json(lots.MaintenanceHistory(equipmentId, chamber, from, to, before, limit ?? 50, offset ?? 0)));
+
         app.MapGet("/outbox", (string? status) => Results.Json(lots.Outbox(status)));
         return app;
     }

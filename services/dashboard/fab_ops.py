@@ -101,6 +101,10 @@ class FabClient:
     def history(self, lot_id):
         return self.mes_call("GET", f"lots/{lot_id}/history")
 
+    def maintenance_history(self, **filters):
+        query = urllib.parse.urlencode({name: value for name, value in filters.items() if value is not None})
+        return self.mes_call("GET", "maintenance/records" + (f"?{query}" if query else ""))
+
     def outbox(self, status=None):
         return self.mes_call("GET", "outbox" + (f"?status={status}" if status else ""))
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Eap.Contracts;
 using Secs4Net;
 using static Secs4Net.Item;
@@ -31,6 +32,7 @@ public static class EventReports
         [71] = [Svid.Clock, Dvid.CtrlJobId, Dvid.CtrlJobState],
         // Stream 12：晶圓圖可以取了。
         [80] = [Svid.Clock, Svid.LotId, Dvid.WaferId, Dvid.Slot],
+        [90] = [Svid.Clock, Dvid.MaintenanceRecord],
         [51] = [Svid.Clock, Dvid.CarrierId, Dvid.PortId, Dvid.CarrierIdStatus, Dvid.SlotMapStatus, Dvid.CarrierAccessStatus, Dvid.PortTransferState, Dvid.SlotMap],
     };
 
@@ -52,6 +54,7 @@ public static class EventReports
         [Ceid.ProcessJobStateChanged] = [70],
         [Ceid.ControlJobStateChanged] = [71],
         [Ceid.WaferMapReady] = [80],
+        [Ceid.MaintenanceRecorded] = [90],
     };
 
     public static SecsMessage DisableAllEvents() => new(2, 37, true) { Name = "EnableDisableEventReport", SecsItem = L(Boolean(false), L()) };
@@ -111,6 +114,7 @@ public sealed class EventTranslator(string equipmentId, EventSequencer sequencer
             Ceid.ProcessJobStateChanged => EventKind.ProcessJobState,
             Ceid.ControlJobStateChanged => EventKind.ControlJobState,
             Ceid.WaferMapReady => EventKind.WaferMapReady,
+            Ceid.MaintenanceRecorded => EventKind.MaintenanceRecorded,
             _ => throw new FormatException($"Unknown CEID {ceid}"),
         }, receivedAt);
         return common with
@@ -142,8 +146,25 @@ public sealed class EventTranslator(string equipmentId, EventSequencer sequencer
             PrJobState = Enum<ProcessJobState>(Dvid.PrJobState),
             CtrlJobId = Text(Dvid.CtrlJobId) is { Length: > 0 } ctrlJobId ? ctrlJobId : null,
             CtrlJobState = Enum<ControlJobState>(Dvid.CtrlJobState),
+            Maintenance = ceid == Ceid.MaintenanceRecorded
+                ? DecodeMaintenance(values.GetValueOrDefault(Dvid.MaintenanceRecord)) : null,
             Secs = new SecsRef(6, 11, ceid),
         };
+    }
+
+    private static MaintenanceReport DecodeMaintenance(Item? item)
+    {
+        if (item is not { Format: SecsFormat.Binary })
+            throw new FormatException("maintenance report must contain a binary UTF-8 JSON record");
+        try
+        {
+            return JsonSerializer.Deserialize<MaintenanceReport>(item.GetMemory<byte>().Span, EapEvent.Json)?.Normalize()
+                ?? throw new FormatException("invalid maintenance record");
+        }
+        catch (JsonException error)
+        {
+            throw new FormatException("invalid maintenance record JSON", error);
+        }
     }
 
     public EapEvent FromAlarm(SecsMessage s5f1, DateTimeOffset receivedAt)

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -134,8 +135,10 @@ public sealed class LotSignalIntake(LotService lots, LotSignalSources sources, A
             });
             return false;
         }
+        DateTimeOffset? sourceAt = DateTimeOffset.TryParse(signal.At, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal, out var at) ? at : null;
         var applied = lots.ApplyHoldSignal(new HoldSignal(signal.Source.ToUpperInvariant(), signal.ReasonCode, signal.SignalId, signal.Kind,
-            signal.Action, signal.LotId, signal.WaferId, signal.EquipmentId, signal.Chamber, signal.Summary));
+            signal.Action, signal.LotId, signal.WaferId, signal.EquipmentId, signal.Chamber, signal.Summary, sourceAt));
         if (applied)
             log("mes.signal", new()
             {

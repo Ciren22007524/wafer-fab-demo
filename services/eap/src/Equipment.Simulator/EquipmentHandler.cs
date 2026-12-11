@@ -80,7 +80,7 @@ public sealed class EquipmentHandler(EquipmentState state)
     public static readonly HashSet<uint> KnownVariables =
         [.. Svid.All, Svid.Clock, Dvid.WaferId, Dvid.Location, Dvid.MeasurementValue, Dvid.MeasurementUnit, Dvid.Slot,
          Dvid.CarrierId, Dvid.PortId, Dvid.SlotMap, Dvid.CarrierIdStatus, Dvid.SlotMapStatus, Dvid.CarrierAccessStatus, Dvid.PortTransferState,
-         Dvid.SubstrateLocationState, Dvid.SubstrateProcessingState, Dvid.PrJobId, Dvid.PrJobState, Dvid.CtrlJobId, Dvid.CtrlJobState, Dvid.EtchTime];
+         Dvid.SubstrateLocationState, Dvid.SubstrateProcessingState, Dvid.PrJobId, Dvid.PrJobState, Dvid.CtrlJobId, Dvid.CtrlJobState, Dvid.EtchTime, Dvid.MaintenanceRecord];
 
     public EquipmentState State { get; } = state;
 

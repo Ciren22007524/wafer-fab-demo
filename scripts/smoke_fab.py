@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 import tempfile
 from pathlib import Path
 from uuid import uuid4
@@ -16,8 +17,23 @@ from fab_ops import FabClient  # noqa: E402
 from lot_trace import timeline  # noqa: E402
 
 
-def exercise(client):
-    lot = "LOT-E2E-HOLD"
+def upload_maintenance(client):
+    yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+    pm2 = {"recordId": "MAINT-DEMO-PM2", "workOrderId": "WO-DEMO-PM2", "chamber": "PM2",
+           "startedAt": (yesterday - timedelta(hours=1)).isoformat(), "completedAt": yesterday.isoformat(),
+           "action": "更換聚焦環", "result": "壓力校驗通過", "partsReplaced": "聚焦環"}
+    pm1 = {**pm2, "recordId": "MAINT-DEMO-PM1", "workOrderId": "WO-DEMO-PM1", "chamber": "PM1"}
+    client.sim_call("POST", "maintenance/records", pm2)
+    client.sim_call("POST", "maintenance/records", pm2)
+    client.sim_call("POST", "maintenance/records", pm1)
+    client.wait("設備維修紀錄匯入", lambda: len(client.maintenance_history()) >= 2)
+    rows = client.maintenance_history(equipmentId="ETCH-DEMO-01", chamber="PM2",
+                                      **{"from": yesterday.date(), "to": yesterday.date()})
+    if len(rows) != 1 or rows[0]["report"]["partsReplaced"] != "聚焦環":
+        raise RuntimeError(f"維修紀錄重送或日期查詢結果不符：{rows}")
+
+
+def trigger_fdc_hold(client, lot):
     started = client.run_lot(lot, "FOUP-E2E-HOLD")
     if started["state"] != "RUNNING":
         raise RuntimeError(f"批次未開工：{started}")
@@ -25,9 +41,23 @@ def exercise(client):
         chamber["wafersSinceClean"] for chamber in client.equipment_state()["chambers"].values()
     ) >= 12, seconds=40, interval=0.15)
     client.fault("measurement")
-    client.wait("FDC hold 與機台 PAUSE", lambda: client.lot(lot)["onHold"]
-                and client.equipment_state()["processState"] == "PAUSED", interval=0.15)
-    hold = next(hold for hold in client.lot(lot)["activeHolds"] if hold["reasonCode"] == "FDC_OOC")
+    client.wait("FDC hold 與機台 PAUSE", lambda: any(
+        hold["reasonCode"] == "FDC_OOC" for hold in client.lot(lot)["activeHolds"]
+    ) and client.equipment_state()["processState"] == "PAUSED", interval=0.15)
+    return next(hold for hold in client.lot(lot)["activeHolds"] if hold["reasonCode"] == "FDC_OOC")
+
+
+def exercise(client):
+    upload_maintenance(client)
+    lot = "LOT-E2E-HOLD"
+    hold = trigger_fdc_hold(client, lot)
+    trigger = next(event for event in client.history(lot) if event["action"] == "HOLD" and event["refId"] == hold["refId"])
+    chamber = trigger["chamber"]
+    if not trigger.get("sourceAt"):
+        raise RuntimeError("FDC 履歷缺少警報觸發時間")
+    records = client.maintenance_history(equipmentId=trigger["equipmentId"], chamber=chamber, before=trigger["sourceAt"])
+    if len(records) != 1 or records[0]["report"]["workOrderId"] != f"WO-DEMO-{chamber}":
+        raise RuntimeError(f"FDC hold 查詢同腔體維修履歷失敗：{records}")
     client.retain_hold(lot, hold["holdId"], "engineer.smoke", "待確認壓力量測", str(uuid4()))
     if (not client.lot(lot)["onHold"] or client.equipment_state()["processState"] != "PAUSED"
             or any(item["action"] == "RESUME_REQUESTED" for item in client.history(lot))):
@@ -184,7 +214,7 @@ def main(argv=None):
     if args.aps_shadow:
         print("APS 影子驗收通過：派工事件含 CP-SAT 建議與求解時間")
     print("雙機台驗收通過：主機台開始加工 → PM → 第二台加工 → 批次完成"
-          if args.dual_tools else "整廠驗收通過：開工 → FDC hold → PAUSE → 留置待查 → 解除 hold → RESUME")
+          if args.dual_tools else "整廠驗收通過：設備匯入維修履歷，FDC hold 可查同腔體紀錄、留置與放行")
 
 
 if __name__ == "__main__":

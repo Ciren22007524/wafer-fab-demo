@@ -71,6 +71,7 @@ EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 
 | `prJobId`、`prJobState` | E40：process job 與狀態（`QUEUED`、`SETTING_UP`、`PROCESSING`、`PAUSED`、`PROCESS_COMPLETE`…） |
 | `ctrlJobId`、`ctrlJobState` | E94：control job 與狀態（`QUEUED`、`SELECTED`、`EXECUTING`、`PAUSED`、`COMPLETED`） |
 | `waferMap`、`defectDies` | Stream 12：晶圓圖（每列一個字串，`1` 良品、`X` 缺陷、`.` 晶圓外）、缺陷 die 數 |
+| `maintenance` | 維修紀錄，見下方 `MAINTENANCE_RECORDED` |
 | `ok`、`reason` | EAP 檢查（RMS_CHECK、CARRIER_CHECK）是否通過、未通過原因 |
 
 ### 事件種類
@@ -90,6 +91,7 @@ EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 
 | `PROCESS_JOB_STATE` | S6F11 CEID 700 | prJobId、prJobState、ctrlJobId、carrierId |
 | `CONTROL_JOB_STATE` | S6F11 CEID 710 | ctrlJobId、ctrlJobState |
 | `WAFER_MAP_READY` | S6F11 CEID 800（晶圓放回 FOUP，檢測結果可取） | lotId、waferId、slot |
+| `MAINTENANCE_RECORDED` | 展示設備 S6F11 CEID 900（RPTID 90） | maintenance |
 | `ALARM_SET`／`ALARM_CLEAR` | S5F1（ALCD bit 8） | alid、alarmText |
 | `HEARTBEAT` | 每次 S1F1／S1F2 成功 | — |
 | `CONNECTION` | EAP 完成交握／連線中斷 | connected，上線時另帶 lotId、ppid |
@@ -143,3 +145,27 @@ EAP 加上 `--wafer-map-dir <資料夾>` 時，每片晶圓圖另存成 `{waferI
 ```
 
 `waferMap` 和 WM-811K 的編碼相同（0 晶圓外、1 良品、2 缺陷），所以用 WM-811K 訓練的模型可以直接分類。
+
+
+### 設備維修紀錄
+
+展示設備以 CEID 900 傳送已完成的維修。RPTID 90 包含 GEM Clock（SVID 1006）和 DVID 2020，
+維修資料是 SECS Binary 裡的 UTF-8 JSON。EAP 解碼為 `maintenance`，使用連線設定的 `equipmentId`。
+
+```json
+{
+  "recordId": "M-20261210-01",
+  "workOrderId": "WO-20261210-01",
+  "chamber": "PM2",
+  "startedAt": "2026-12-10T09:00:00+08:00",
+  "completedAt": "2026-12-10T09:30:00+08:00",
+  "action": "更換聚焦環",
+  "partsReplaced": "聚焦環",
+  "result": "壓力校驗通過"
+}
+```
+
+`recordId`、`workOrderId`、`chamber` 使用 1–64 字元的識別碼，以英數字開頭，可含點、底線和連字號。
+起訖時間須含時區，EAP 轉成 UTC。`action`、`result` 為必填，`partsReplaced` 選填，各最多 1,000 字元。
+同一台設備重送時沿用 `recordId`。模擬設備的 `POST /maintenance/records` 接收這份 JSON，回 202 表示已接受傳送或暫存，
+可用 [MES API](mes-api.md#設備維修履歷) 確認入庫。設備尚未啟用維修回報時回 503，可用原紀錄重試。

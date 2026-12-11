@@ -50,7 +50,18 @@ hold 和 state 分開記錄：任何狀態都可以有 hold（`onHold`、`active
 | GET／POST | `/lots/{lotId}/holds` | 列出／新增 hold `{reasonCode, comment?, waferId?}` | 409 `lot_completed` |
 | POST | `/lots/{lotId}/holds/{holdId}/release` | `{releasedBy, comment?}`；已解除的再送一次回原紀錄 | 400 `invalid_release`、404 `unknown_hold` |
 | POST | `/lots/{lotId}/holds/{holdId}/retain` | `{reviewedBy, comment, requestId}`；留置待查，記入履歷，成功回 204 | 400 `invalid_hold_review`、404 `unknown_hold`、409 `hold_released`、`hold_review_conflict` |
+| GET | `/maintenance/records` | 查詢設備維修履歷 | 400 `invalid_maintenance_query` |
 | GET | `/outbox?status=` | 要送給 EAP 的指令與狀態（`PENDING`、`DONE`、`FAILED`） | |
+
+## 設備維修履歷
+
+MES 由 RabbitMQ 接收 EAP 發出的 `MAINTENANCE_RECORDED`，存入 SQLite。以 `equipmentId` 與 `recordId` 去重，
+同 ID 異內容會記錄衝突並保留原紀錄。事件格式見 [EAP 事件](eap-events.md#設備維修紀錄)。
+
+`GET /maintenance/records` 的參數皆選填。`equipmentId` 和 `chamber` 為精確篩選，
+`from`、`to` 為完成日期（UTC，`YYYY-MM-DD`，包含端點），`before` 為完成時間上限（含端點）。
+結果依完成時間由新到舊排序，以 `limit`（預設 50，最多 200）及 `offset`（預設 0）翻頁。
+每筆回傳 `{equipmentId, report}`。批次履歷中的 FDC 訊號也會保留 `chamber` 與警報觸發時間 `sourceAt`，供異常工作台查詢同一腔體在警報前的維修。
 
 ## 一致性規則
 

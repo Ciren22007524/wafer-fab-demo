@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Eap.Contracts;
 using Microsoft.Extensions.Options;
 using Secs4Net;
@@ -120,6 +121,26 @@ public sealed class EquipmentServer : IAsyncDisposable
 
     /// <summary>展示用：模擬 AMHS 取走 FOUP。load port 不是 READY_TO_UNLOAD 時拋出例外。</summary>
     public Task RemoveCarrierAsync() => SendAllAsync(Process.RemoveCarrier(), stopping.Token);
+
+    public async Task<bool> ReportMaintenanceAsync(MaintenanceReport report)
+    {
+        SecsMessage? message;
+        lock (State.Sync)
+        {
+            // 把原始 UTF-8 JSON 放在 SECS Binary，保留維修說明中的中文。
+            if (!State.Links.TryGetValue(Ceid.MaintenanceRecorded, out var reportIds)
+                || !reportIds.Any(id => State.Reports.TryGetValue(id, out var variables) && variables.Contains(Dvid.MaintenanceRecord)))
+                return false;
+            var data = Item.B(JsonSerializer.SerializeToUtf8Bytes(report, EapEvent.Json));
+            message = handler.EventReport(Ceid.MaintenanceRecorded, new Dictionary<uint, Item> { [Dvid.MaintenanceRecord] = data });
+            if (message is null)
+                data.Dispose();
+        }
+        if (message is null)
+            return false;
+        await SendAllAsync([message], stopping.Token);
+        return true;
+    }
 
     private static double Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
 
