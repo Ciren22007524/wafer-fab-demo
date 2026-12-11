@@ -142,6 +142,41 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Maintenance_is_deduplicated_per_equipment_and_queryable_after_reopening()
+    {
+        var log = new List<string>();
+        var intake = new EventIntake(lots, (name, _) => log.Add(name));
+        bool Publish(string equipment, string chamber, string completedAt, string result = "verified", string sender = "eap",
+            string? routeEquipment = null) => intake.Apply($"eap.etch.{routeEquipment ?? equipment}", JsonSerializer.Serialize(new
+        {
+            kind = "MAINTENANCE_RECORDED", equipmentId = equipment, eventId = Guid.NewGuid(),
+            maintenance = new { recordId = $"M-{chamber}", workOrderId = $"{equipment}-{chamber}", chamber,
+                startedAt = "2026-12-05T21:00:00Z", completedAt, action = "replace ring", result },
+        }), sender);
+
+        Assert.False(Publish("ETCH-DEMO-01", "PM2", "2026-12-05T23:59:59Z", sender: "fdc"));
+        Assert.False(Publish("ETCH-DEMO-01", "PM2", "2026-12-05T23:59:59Z", routeEquipment: "ETCH-DEMO-02"));
+        Assert.False(Publish("ETCH-DEMO-01", "PM2", "2026-12-05T20:00:00Z"));
+        Assert.True(Publish("ETCH-DEMO-01", "PM2", "2026-12-05T23:59:59Z"));
+        Assert.False(Publish("ETCH-DEMO-01", "PM2", "2026-12-06T07:59:59+08:00"));
+        Assert.False(Publish("ETCH-DEMO-01", "PM2", "2026-12-05T23:59:59Z", "changed"));
+        Assert.True(Publish("ETCH-DEMO-01", "PM1", "2026-12-06T00:00:00Z"));
+        Assert.True(Publish("ETCH-DEMO-02", "PM2", "2026-12-05T22:00:00Z"));
+        Assert.Equal(4, log.Count);
+        Assert.Equal(3, database.Open().MaintenanceHistory(null, null, null, null, null, 50, 0).Count);
+
+        var (status, rows) = await Send(HttpMethod.Get, "maintenance/records?equipmentId=ETCH-DEMO-01&chamber=PM2&from=2026-12-05&to=2026-12-05");
+        Assert.Equal(HttpStatusCode.OK, status);
+        var report = Assert.Single(rows.EnumerateArray()).GetProperty("report");
+        Assert.Equal("verified", report.GetProperty("result").GetString());
+        Assert.Equal("2026-12-05T23:59:59.0000000Z", report.GetProperty("completedAt").GetString());
+        Assert.Empty((await Send(HttpMethod.Get, "maintenance/records?before=2026-12-05T21:59:59Z")).Body.EnumerateArray());
+        Assert.Equal("ETCH-DEMO-01", Assert.Single((await Send(HttpMethod.Get, "maintenance/records?offset=1&limit=1"))
+            .Body.EnumerateArray()).GetProperty("equipmentId").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(HttpMethod.Get, "maintenance/records?from=2026-12-06&to=2026-12-05")).Status);
+    }
+
+    [Fact]
     public async Task Priority_and_due_date_through_the_api()
     {
         var (_, created) = await Send(HttpMethod.Post, "lots",

@@ -16,7 +16,7 @@ public sealed record PriorityRequest(int? Priority, string? DueAt, string? Chang
 /// </summary>
 public sealed record HoldSignal(
     string Source, string ReasonCode, string MessageId, string Kind, string? Action, string? LotId, string? WaferId,
-    string? EquipmentId, string? Chamber, string? Summary);
+    string? EquipmentId, string? Chamber, string? Summary, DateTimeOffset? SourceAt = null);
 
 /// <summary>
 /// MES 的批次邏輯與 SQLite 儲存。每個會改變狀態的操作都在一個交易裡完成：
@@ -87,13 +87,13 @@ public sealed partial class LotService
     public IReadOnlyList<HistoryEntry> History(string lotId)
     {
         using var db = Open();
-        using var command = Command(db, null, "SELECT id, lot_id, at, action, operation, state, source, detail, ref_id, equipment_id, ppid FROM history WHERE lot_id = $id ORDER BY id",
+        using var command = Command(db, null, "SELECT id, lot_id, at, action, operation, state, source, detail, ref_id, equipment_id, ppid, chamber, source_at FROM history WHERE lot_id = $id ORDER BY id",
             ("$id", lotId));
         using var reader = command.ExecuteReader();
         var list = new List<HistoryEntry>();
         while (reader.Read())
             list.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), Text(reader, 4),
-                reader.GetString(5), reader.GetString(6), Text(reader, 7), Text(reader, 8), Text(reader, 9), Text(reader, 10)));
+                reader.GetString(5), reader.GetString(6), Text(reader, 7), Text(reader, 8), Text(reader, 9), Text(reader, 10), Text(reader, 11), Text(reader, 12)));
         return list;
     }
 
@@ -357,7 +357,7 @@ public sealed partial class LotService
     }
 
     private (Hold Hold, bool Created) PlaceHold(SqliteConnection db, SqliteTransaction tx, string lotId, string reasonCode, string source,
-        string? comment, string? waferId, string? refId, string? equipmentId = null)
+        string? comment, string? waferId, string? refId, string? equipmentId = null, string? chamber = null, DateTimeOffset? sourceAt = null)
     {
         var lot = QueryLots(db, tx, "WHERE lot_id = $id", ("$id", lotId)).FirstOrDefault() ?? throw UnknownLot(lotId);
         if (refId is not null && QueryHolds(db, tx, lotId, false).FirstOrDefault(h => h.RefId == refId) is { } same)
@@ -370,7 +370,7 @@ public sealed partial class LotService
             """, ("$lot", lotId), ("$reason", reasonCode), ("$source", source), ("$comment", comment), ("$wafer", waferId),
             ("$ref", refId), ("$op", lot.Step?.Operation), ("$now", Now()));
         AddHistory(db, tx, lot, "HOLD", source, $"#{id} {reasonCode}" + (comment is null ? "" : $": {comment}"), refId,
-            equipmentId: equipmentId ?? (lot.State == LotState.Running ? lot.EquipmentId : null));
+            equipmentId: equipmentId ?? (lot.State == LotState.Running ? lot.EquipmentId : null), chamber: chamber, sourceAt: sourceAt);
         if (lot.State == LotState.Running && !lot.PauseRequested)
             RequestPause(db, tx, lot, $"hold #{id} {reasonCode}");
         return (QueryHolds(db, tx, lotId, false).Single(h => h.HoldId == id), true);
@@ -508,11 +508,11 @@ public sealed partial class LotService
             // 解除之後再出現 ALARM 就是新的異常，建立新的 hold。
             var active = QueryHolds(db, tx, lot.LotId, activeOnly: true).FirstOrDefault(h => h.ReasonCode == signal.ReasonCode);
             if (signal.Action == "HOLD_LOT" && lot.State != LotState.Completed && active is null)
-                PlaceHold(db, tx, lot.LotId, signal.ReasonCode, signal.Source, signal.Summary, signal.WaferId, signal.MessageId, signal.EquipmentId);
+                PlaceHold(db, tx, lot.LotId, signal.ReasonCode, signal.Source, signal.Summary, signal.WaferId, signal.MessageId, signal.EquipmentId, signal.Chamber, signal.SourceAt);
             else if (active is not null)
-                AddHistory(db, tx, lot, signal.Kind, signal.Source, $"{signal.WaferId} {signal.Summary} (already on hold #{active.HoldId})", signal.MessageId, equipmentId: signal.EquipmentId);
+                AddHistory(db, tx, lot, signal.Kind, signal.Source, $"{signal.WaferId} {signal.Summary} (already on hold #{active.HoldId})", signal.MessageId, equipmentId: signal.EquipmentId, chamber: signal.Chamber, sourceAt: signal.SourceAt);
             else
-                AddHistory(db, tx, lot, signal.Kind, signal.Source, $"{signal.WaferId} {signal.Summary}", signal.MessageId, equipmentId: signal.EquipmentId);
+                AddHistory(db, tx, lot, signal.Kind, signal.Source, $"{signal.WaferId} {signal.Summary}", signal.MessageId, equipmentId: signal.EquipmentId, chamber: signal.Chamber, sourceAt: signal.SourceAt);
             tx.Commit();
             Notify();
             return true;

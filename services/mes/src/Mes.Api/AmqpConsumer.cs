@@ -115,7 +115,7 @@ public sealed class AmqpConsumer(Uri uri, string queue, Func<AmqpMessage, bool> 
     public static Func<AmqpMessage, bool> ForEapEvents(EventIntake intake, Action<string, Dictionary<string, object?>> log) => message =>
     {
         if (IsEapRoute(message.RoutingKey))
-            return intake.Apply(message.RoutingKey, message.Body);
+            return intake.Apply(message.RoutingKey, message.Body, message.UserId);
         log("mes.amqp_unexpected", new() { ["routingKey"] = message.RoutingKey });
         return false;
     };

@@ -97,6 +97,15 @@ public static class ControlApi
             log.Event("equipment.maintenance", new() { ["chamber"] = chamber, ["notice"] = Notice });
             return Results.Json(new { ok = true, chamber, notice = Notice });
         });
+        app.MapPost("/maintenance/records", async (MaintenanceReport request) =>
+        {
+            if (request.Normalize() is not { } report || !EtchRun.Chambers.Contains(report.Chamber))
+                return Results.Json(new { error = "invalid_maintenance_record", allowedChambers = EtchRun.Chambers },
+                    statusCode: StatusCodes.Status400BadRequest);
+            if (!await server.ReportMaintenanceAsync(report))
+                return Results.Json(new { error = "maintenance_report_not_enabled" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            return Results.Json(new { equipmentId = server.EquipmentId, report.RecordId }, statusCode: StatusCodes.Status202Accepted);
+        });
         app.MapPost("/faults", async (FaultRequest request) =>
         {
             var type = request.Type;

@@ -37,6 +37,29 @@ public class EventReportTests
     }
 
     [Fact]
+    public void Maintenance_uses_the_connected_equipment_and_preserves_unicode()
+    {
+        var handler = Configured();
+        var translator = new EventTranslator("ETCH-DEMO-02", new EventSequencer("test-epoch"));
+        var report = new MaintenanceReport("M-1", "WO-1", "PM2", "2026-11-29T07:30:00+08:00",
+            "2026-11-29T08:00:00+08:00", "更換聚焦環", "壓力校驗通過", "聚焦環");
+        using var message = handler.EventReport(Ceid.MaintenanceRecorded, new Dictionary<uint, Item>
+        {
+            [Dvid.MaintenanceRecord] = B(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(report, EapEvent.Json)),
+        })!;
+        var translated = translator.FromEventReport(message, Clock);
+        Assert.Equal(("ETCH-DEMO-02", EventKind.MaintenanceRecorded, "更換聚焦環", "2026-11-29T00:00:00.0000000Z"),
+            (translated.EquipmentId, translated.Kind, translated.Maintenance?.Action, translated.Maintenance?.CompletedAt));
+        using var malformed = handler.EventReport(Ceid.MaintenanceRecorded, new Dictionary<uint, Item>
+        {
+            [Dvid.MaintenanceRecord] = B(0xff),
+        })!;
+        Assert.Throws<FormatException>(() => translator.FromEventReport(malformed, Clock));
+        Assert.Null((report with { CompletedAt = "2026-11-29T08:00:00" }).Normalize());
+        Assert.Null((report with { CompletedAt = "2026-11-28T08:00:00Z" }).Normalize());
+    }
+
+    [Fact]
     public void Report_definition_errors_use_E5_codes()
     {
         var handler = Configured();

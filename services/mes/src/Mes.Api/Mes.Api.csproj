@@ -6,6 +6,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="RabbitMQ.Client" />
     <Compile Include="../../../common/dotnet/FabRpc.cs" Link="FabRpc.cs" />
+    <Compile Include="../../../eap/src/Eap.Contracts/MaintenanceReport.cs" Link="MaintenanceReport.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>

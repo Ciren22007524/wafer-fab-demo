@@ -73,6 +73,7 @@ public static class Dvid
     // ---- 量測（integrated metrology） ----
     /// <summary>這片實際用的蝕刻時間（秒，F4）：配方的 etchTimeS，或 process job 帶的 R2R 調整值。</summary>
     public const uint EtchTime = 2019;
+    public const uint MaintenanceRecord = 2020;
 }
 
 /// <summary>
@@ -243,11 +244,13 @@ public static class Ceid
     /// <summary>晶圓放回 FOUP，檢測結果（晶圓圖）可以用 S12F3／S12F15 取得。</summary>
     public const uint WaferMapReady = 800;
 
+    public const uint MaintenanceRecorded = 900;
+
     public static readonly uint[] All =
     [
         WaferArrived, WaferDeparted, ProcessStarted, ProcessCompleted, MeasurementCollected, MetrologyCollected, ProcessStateChanged,
         CarrierIdRead, SlotMapRead, CarrierStateChanged, PortStateChanged, SubstrateProcessingChanged,
-        ProcessJobStateChanged, ControlJobStateChanged, WaferMapReady,
+        ProcessJobStateChanged, ControlJobStateChanged, WaferMapReady, MaintenanceRecorded,
     ];
 }
 

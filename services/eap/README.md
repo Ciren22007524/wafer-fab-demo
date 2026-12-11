@@ -75,6 +75,7 @@ EAP（設定 `EAP_SERVICE_TOKEN`，至少 32 字元才啟用；預設只綁 `127
 
 模擬機台（預設 `127.0.0.1:8084`，只供展示）：`GET /state`、`POST /carriers {carrierId, slots}`（放上 FOUP）、
 `DELETE /carriers`（取走 FOUP）、`POST /faults {type}`、`POST /maintenance {chamber}`（PM 清潔）；`/state` 另帶每個 chamber 的 `wafersSinceClean`、`etchRateNmPerS`。
+`POST /maintenance/records` 讓模擬設備以 S6F11 上報已完成的維修，範例與欄位見 [設備維修紀錄](../../contracts/eap-events.md#設備維修紀錄)。
 
 ## 執行
 

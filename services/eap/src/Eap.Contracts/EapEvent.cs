@@ -57,6 +57,7 @@ public sealed record EapEvent
     /// <summary>RMS_CHECK：配方檢查是否通過；Reason 為未通過原因。</summary>
     public bool? Ok { get; init; }
     public string? Reason { get; init; }
+    public MaintenanceReport? Maintenance { get; init; }
     public SecsRef? Secs { get; init; }
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -103,4 +104,5 @@ public static class EventKind
     public const string WaferMapReady = "WAFER_MAP_READY";
     /// <summary>EAP 用 Stream 12 取回的晶圓圖（EAP 自己發布）。</summary>
     public const string WaferMap = "WAFER_MAP";
+    public const string MaintenanceRecorded = MaintenanceReport.Kind;
 }

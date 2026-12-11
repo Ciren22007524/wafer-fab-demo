@@ -268,6 +268,77 @@ def hold_age(created_at, now):
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
+def maintenance_table(records):
+    rows = []
+    for row in records:
+        report = row["report"]
+        rows.append({
+            "機台": row["equipmentId"], "腔體": report["chamber"], "工單": report["workOrderId"],
+            "開始（UTC）": report["startedAt"], "完成（UTC）": report["completedAt"], "處置": report["action"],
+            "更換零件": report.get("partsReplaced"), "結果": report["result"], "紀錄編號": report["recordId"],
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+
+def maintenance_panel():
+    with st.expander("設備維修履歷"):
+        with st.form("maintenance-search"):
+            tool, module, start, end, page = st.columns([2, 1, 2, 2, 1])
+            equipment = tool.text_input("機台", placeholder="ETCH-DEMO-01").strip()
+            chamber = module.text_input("腔體", placeholder="PM2").strip()
+            from_date = start.date_input("完成日起（UTC）", value=None)
+            to_date = end.date_input("完成日迄（UTC）", value=None)
+            page_number = page.number_input("頁次", min_value=1, step=1)
+            submitted = st.form_submit_button("查詢維修")
+        if submitted:
+            st.session_state.pop("maintenance_results", None)
+            try:
+                st.session_state["maintenance_results"] = fab.maintenance_history(
+                    equipmentId=equipment or None, chamber=chamber or None, offset=(page_number - 1) * 50,
+                    **{"from": from_date, "to": to_date},
+                )
+            except FabError as error:
+                st.error(str(error))
+        if "maintenance_results" in st.session_state:
+            records = st.session_state["maintenance_results"]
+            if records:
+                maintenance_table(records)
+            else:
+                st.caption("這一頁沒有符合條件的維修紀錄。")
+
+
+def fdc_chamber(event):
+    if chamber := event.get("chamber"):
+        return chamber
+    # 舊履歷只有摘要文字，例如「#1 FDC_OOC: PM2 chamberPressure …」。
+    if match := re.search(r"\b(PM[0-9]+) chamberPressure\b", event.get("detail") or ""):
+        return match[1]
+    return None
+
+
+def related_maintenance(hold, trigger, history):
+    equipment = trigger.get("equipmentId")
+    chamber = fdc_chamber(trigger)
+    if not equipment or not chamber:
+        st.caption("這筆 FDC hold 缺少機台或腔體，無法比對維修履歷。")
+        return
+    with st.expander(f"{equipment} · {chamber} 維修與警報"):
+        st.caption("異常發生前最近的維修")
+        try:
+            records = fab.maintenance_history(equipmentId=equipment, chamber=chamber, before=trigger.get("sourceAt") or hold["createdAt"], limit=5)
+            if records:
+                maintenance_table(records)
+            else:
+                st.caption("沒有查到同腔體的維修紀錄。")
+        except FabError as error:
+            st.error(str(error))
+        st.caption("這批次的同腔體 FDC 警報與警告")
+        alarms = [event for event in history if event.get("source") == "FDC"
+                  and event.get("equipmentId") == equipment and fdc_chamber(event) == chamber]
+        if alarms:
+            history_table(timeline(alarms, []))
+
+
 def hold_workbench(lots):
     st.subheader("異常處置工作台")
     if feedback := st.session_state.pop("hold_workbench_feedback", None):
@@ -307,7 +378,7 @@ def hold_workbench(lots):
     trigger = next((event for event in history if event["action"] == "HOLD"
                     and (event.get("detail") or "").startswith(prefix)), {})
     case_details = [
-        ("觸發時間", hold["createdAt"]), ("機台", trigger.get("equipmentId")), ("配方", trigger.get("ppid")),
+        ("觸發時間", trigger.get("sourceAt") or hold["createdAt"]), ("機台", trigger.get("equipmentId")), ("配方", trigger.get("ppid")),
         ("晶圓", hold.get("waferId")), ("來源事件", hold.get("refId")), ("觸發說明", hold.get("comment")),
     ]
     for name, value in case_details:
@@ -318,6 +389,8 @@ def hold_workbench(lots):
             st.text(f"上次留置待查　{event['at']}　{event['detail']}")
             break
 
+    if hold["source"] == "FDC":
+        related_maintenance(hold, trigger, history)
     with st.expander("相關批次紀錄"):
         history_table(timeline(history, []))
 
@@ -598,6 +671,7 @@ def dashboard():
     st.divider()
     equipment_panel(equipment)
     hold_workbench(lots)
+    maintenance_panel()
     left, right = st.columns([3, 2])
     with left:
         control_charts(snapshot["measurements"])

@@ -53,7 +53,9 @@ public sealed partial class LotService
             detail TEXT,
             ref_id TEXT,
             equipment_id TEXT,
-            ppid TEXT
+            ppid TEXT,
+            chamber TEXT,
+            source_at TEXT
         );
         CREATE INDEX IF NOT EXISTS history_lot ON history (lot_id, id);
         CREATE TABLE IF NOT EXISTS outbox (
@@ -70,6 +72,15 @@ public sealed partial class LotService
             equipment_id TEXT
         );
         CREATE INDEX IF NOT EXISTS outbox_status ON outbox (status, id);
+        CREATE TABLE IF NOT EXISTS equipment_maintenance (
+            equipment_id TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            chamber TEXT NOT NULL,
+            completed_at TEXT NOT NULL,
+            report TEXT NOT NULL,
+            PRIMARY KEY (equipment_id, record_id)
+        );
+        CREATE INDEX IF NOT EXISTS equipment_maintenance_completed ON equipment_maintenance (completed_at DESC);
         CREATE TABLE IF NOT EXISTS processed_messages (
             message_id TEXT PRIMARY KEY,
             kind TEXT NOT NULL,
@@ -111,6 +122,12 @@ public sealed partial class LotService
         using (var info = Command(db, null, "SELECT name FROM pragma_table_info('history') WHERE name = 'ppid'"))
             if (info.ExecuteScalar() is null)
                 Execute(db, null, "ALTER TABLE history ADD COLUMN ppid TEXT;");
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('history') WHERE name = 'chamber'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE history ADD COLUMN chamber TEXT;");
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('history') WHERE name = 'source_at'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE history ADD COLUMN source_at TEXT;");
         Execute(db, null, "DELETE FROM processed_messages WHERE at < $cutoff",
             ("$cutoff", (clock.GetUtcNow() - ProcessedRetention).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
     }
@@ -209,11 +226,11 @@ public sealed partial class LotService
     }
 
     private void AddHistory(SqliteConnection db, SqliteTransaction tx, Lot lot, string action, string source, string? detail,
-        string? refId = null, string? operation = null, string? equipmentId = null, string? ppid = null) =>
+        string? refId = null, string? operation = null, string? equipmentId = null, string? ppid = null, string? chamber = null, DateTimeOffset? sourceAt = null) =>
         Execute(db, tx, """
-            INSERT INTO history (lot_id, at, action, operation, state, source, detail, ref_id, equipment_id, ppid)
-            VALUES ($lot, $now, $action, $op, $state, $source, $detail, $ref, $equipment, $ppid)
+            INSERT INTO history (lot_id, at, action, operation, state, source, detail, ref_id, equipment_id, ppid, chamber, source_at)
+            VALUES ($lot, $now, $action, $op, $state, $source, $detail, $ref, $equipment, $ppid, $chamber, $source_at)
             """, ("$lot", lot.LotId), ("$now", Now()), ("$action", action), ("$op", operation ?? lot.Step?.Operation),
             ("$state", lot.State), ("$source", source), ("$detail", detail), ("$ref", refId),
-            ("$equipment", equipmentId), ("$ppid", ppid));
+            ("$equipment", equipmentId), ("$ppid", ppid), ("$chamber", chamber), ("$source_at", sourceAt is { } at ? Timestamp(at) : null));
 }
