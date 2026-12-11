@@ -86,12 +86,22 @@ poetry install
 另外需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)；良率監控需要先訓練好 CNN（見下方），沒有模型時會略過。
 
 ```powershell
-poetry run python scripts/fab.py --fresh
+poetry run python scripts/fab.py
 ```
 
 需要 Docker 或已載入[拓樸](infra/rabbitmq/README.md)的 RabbitMQ。依序建置並啟動 broker、模擬機台、EAP、FDC、良率監控、R2R、MES、派工、儀表板，每個就緒才啟動下一個（約 15 秒）。
 打開 <http://127.0.0.1:8501>，在左邊開工、注入故障（`drift` 給 FDC 抓、`focus-ring` 只有良率監控抓得到、`etch-rate` 只有 R2R 抓得到）、
 在畫面上解除 hold、做 PM 清潔，或打開自動派工投入一批批次。Ctrl+C 全部停止。細節見 [dashboard README](services/dashboard/README.md)。
+
+### 桌面啟動器
+
+Windows 可在專案資料夾雙擊 **Start Fab.cmd**。把 Python 3.12、Poetry、.NET 10 SDK 和 Docker 準備好並執行一次
+`poetry install` 後，按「啟動整廠」。Linux／macOS 也可執行 `poetry run python scripts/fab_launcher.py`，
+如果作業系統的 Python 安裝未附帶 Tk，請先安裝 Tcl/Tk 支援。中文顯示需要系統有中文字型。
+
+視窗會顯示每個服務是否啟動、就緒或健康檢查異常。儀表板就緒時會自動開啟瀏覽器。
+可從同一畫面停止服務，也可在下次啟動前勾選雙機台。正常啟動會保留 `output/fab` 的展示資料，
+外部 RabbitMQ 會繼續執行。首次啟動可能需要下載 RabbitMQ 映像或建置 .NET。
 
 ### 各模組
 
