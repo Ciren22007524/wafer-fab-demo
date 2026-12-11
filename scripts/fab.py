@@ -7,6 +7,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -26,6 +27,14 @@ DEMO_TOKENS = {
     "DISPATCH_SERVICE_TOKEN": "dispatch-demo-token-at-least-32-chars",
 }
 WINDOWS = os.name == "nt"
+STATUS_PREFIX = "FAB_STATUS "
+
+
+def status_reporter(enabled):
+    def emit(name, state, **details):
+        if enabled:
+            print(STATUS_PREFIX + json.dumps({"name": name, "state": state, **details}), flush=True)
+    return emit
 
 
 @dataclass
@@ -38,6 +47,7 @@ class Service:
     timeout: float = 60
     process: subprocess.Popen = None
     log: object = None
+    container_id_file: Path | None = None
 
 
 # ---------- 就緒檢查 ----------
@@ -134,6 +144,13 @@ def wait_ready(service):
 def stop(service, grace=5):
     """先送 Ctrl+Break／SIGINT 讓服務正常結束（發布 OFFLINE、關資料庫），逾時再強制結束整個行程樹。"""
     process = service.process
+    if service.container_id_file and service.container_id_file.is_file():
+        try:
+            container_id = service.container_id_file.read_text(encoding="ascii").strip()
+            if container_id:
+                subprocess.run(["docker", "stop", "--time", str(grace), container_id], capture_output=True, timeout=grace + 5)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"  {service.name}：Docker 停止失敗（{error}）")
     if process is None or process.poll() is not None:
         return
     try:
@@ -174,18 +191,20 @@ def amqp_ready():
     return ready("127.0.0.1", AMQP_PORT)
 
 
-def rabbitmq_service():
+def rabbitmq_service(config_dir):
     """前景執行 `docker run --rm`：launcher 停止時 docker 把訊號轉給容器，容器結束後自動刪除。
     資料不保留（每次啟動都是乾淨的 broker，拓樸由 definitions.json 重建）。"""
-    mounts = [(RABBITMQ_DIR / "rabbitmq.conf", "/etc/rabbitmq/conf.d/20-fab.conf"),
-              (RABBITMQ_DIR / "docker.conf", "/etc/rabbitmq/conf.d/30-definitions.conf"),
-              (RABBITMQ_DIR / "definitions.json", "/etc/rabbitmq/definitions.json")]
-    command = ["docker", "run", "--rm", "--name", RABBITMQ_CONTAINER,
+    mounts = [(config_dir / "rabbitmq.conf", "/etc/rabbitmq/conf.d/20-fab.conf"),
+              (config_dir / "docker.conf", "/etc/rabbitmq/conf.d/30-definitions.conf"),
+              (config_dir / "definitions.json", "/etc/rabbitmq/definitions.json")]
+    container_id_file = config_dir / "container.cid"
+    command = ["docker", "run", "--rm", "--name", RABBITMQ_CONTAINER, "--cidfile", str(container_id_file),
                "-p", f"127.0.0.1:{AMQP_PORT}:5672", "-p", f"127.0.0.1:{AMQP_MANAGEMENT_PORT}:15672"]
     for source, target in mounts:
         command += ["-v", f"{source}:{target}:ro"]
     return Service("rabbitmq", command + [RABBITMQ_IMAGE], amqp_ready, ports=[AMQP_PORT, AMQP_MANAGEMENT_PORT],
-                   url=f"http://127.0.0.1:{AMQP_MANAGEMENT_PORT}（fab-admin / fab-admin-demo-password）", timeout=120)
+                   url=f"http://127.0.0.1:{AMQP_MANAGEMENT_PORT}（fab-admin / fab-admin-demo-password）", timeout=120,
+                   container_id_file=container_id_file)
 
 
 def resolve_rabbitmq(mode):
@@ -219,12 +238,12 @@ def build_dotnet():
             raise SystemExit(f"{project} 建置失敗")
 
 
-def services(args, status):
+def services(args, status, rabbitmq_dir):
     py = sys.executable
     dotnet = ["dotnet", "run", "--no-build", "--project"]
     eap_url = f"http://127.0.0.1:{args.eap_port}"
     model = ROOT / "output" / "wafer_cnn.pt"
-    rabbitmq = [rabbitmq_service()] if args.rabbitmq == "docker" else []
+    rabbitmq = [rabbitmq_service(rabbitmq_dir)] if args.rabbitmq == "docker" else []
 
     def amqp(user):
         return ["--amqp", amqp_url(user)]
@@ -306,6 +325,7 @@ def main(argv=None):
     parser.add_argument("--dashboard-port", type=int, default=8501)
     parser.add_argument("--tick-ms", type=int, default=300, help="模擬機台每個動作的間隔")
     parser.add_argument("--baseline", type=int, default=8, help="FDC Phase I 的筆數")
+    parser.add_argument("--launcher-events", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--skip-build", action="store_true", help="不先建置 .NET 專案")
     parser.add_argument("--dual-tools", action="store_true", help="啟動兩台蝕刻機共用派工佇列（需要 RabbitMQ）")
     parser.add_argument("--aps-shadow", action="store_true", help="顯示 APS 建議，實際選批沿用 Q-time 與 CR")
@@ -323,6 +343,7 @@ def main(argv=None):
     OUT = args.output_dir.resolve()
     LOGS = OUT / "logs"
     sys.stdout.reconfigure(line_buffering=True, errors="replace")  # 導到檔案時即時輸出；主控台編碼不支援的符號不讓它當掉
+    emit = status_reporter(args.launcher_events)
     job = kill_children_with_me()  # noqa: F841（handle 要活到 launcher 結束）
     # Ctrl+Break、SIGTERM 也當成 Ctrl+C：走正常停止流程
     def interrupt(signum, frame):
@@ -343,56 +364,115 @@ def main(argv=None):
     for name, value in DEMO_TOKENS.items():
         env.setdefault(name, value)
 
-    print("建置")
-    args.rabbitmq = resolve_rabbitmq(args.rabbitmq)
-    prepare_rabbitmq(args.rabbitmq)
-    env["FAB_AMQP_URL"] = amqp_url("dashboard")
-    if not args.skip_build:
-        build_dotnet()
-
     status = None
+    rabbitmq_files = None
     started = []
+    observed = {}
     try:
+        print("建置")
+        emit("rabbitmq", "starting", detail="檢查 RabbitMQ")
+        try:
+            args.rabbitmq = resolve_rabbitmq(args.rabbitmq)
+            prepare_rabbitmq(args.rabbitmq)
+        except SystemExit as error:
+            emit("rabbitmq", "failed", detail=str(error))
+            raise
+        if args.rabbitmq == "external":
+            emit("rabbitmq", "external", detail="使用既有 RabbitMQ，不隨啟動器停止")
+        else:
+            emit("rabbitmq", "waiting", detail="Docker 已就緒")
+        env["FAB_AMQP_URL"] = amqp_url("dashboard")
+        if not args.skip_build:
+            emit("build", "starting", detail="建置 .NET")
+            build_dotnet()
+
+        config_dir = RABBITMQ_DIR
+        if args.rabbitmq == "docker":
+            # Container 的 rabbitmq 帳號須能讀取 bind mount，即使工作區檔案是 0600。
+            rabbitmq_files = tempfile.TemporaryDirectory(prefix="rabbitmq-", dir=OUT)
+            config_dir = Path(rabbitmq_files.name)
+            for name in ("rabbitmq.conf", "docker.conf", "definitions.json"):
+                target = config_dir / name
+                shutil.copyfile(RABBITMQ_DIR / name, target)
+                target.chmod(0o644)
         status = Readiness()
-        planned = services(args, status)
+        planned = services(args, status, config_dir)
+        if all(service.name != "yield" for service in planned):
+            emit("yield", "skipped", detail="未找到 CNN 模型")
         ports = [port for service in planned for port in service.ports]
         if len(ports) != len(set(ports)):
             parser.error("服務連接埠重複")
-        busy = [f"{s.name}:{p}" for s in planned for p in s.ports if port_open(p)]
+        busy = [(s, p) for s in planned for p in s.ports if port_open(p)]
         if busy:
-            raise SystemExit(f"連接埠已被占用：{', '.join(busy)}（上次的服務還在跑？）")
+            for service, port in busy:
+                emit(service.name, "failed", detail=f"連接埠 {port} 已被占用")
+            raise SystemExit(f"連接埠已被占用：{', '.join(f'{s.name}:{p}' for s, p in busy)}（上次的服務還在跑？）")
 
         print("啟動")
         for service in planned:
             started_at = time.monotonic()
-            start(service, env)
+            emit(service.name, "starting")
             started.append(service)
+            try:
+                start(service, env)
+            except OSError as error:
+                emit(service.name, "failed", detail=str(error))
+                observed[service.name] = "failed"
+                raise SystemExit(f"{service.name} 無法啟動：{error}") from error
             problem = wait_ready(service)
             if problem:
+                emit(service.name, "failed", detail=problem)
+                observed[service.name] = "failed"
                 print(f"  ✗ {service.name}: {problem}\n--- {service.log.name} ---\n{tail(Path(service.log.name))}")
                 raise SystemExit(1)
+            emit(service.name, "ready", detail=f"{time.monotonic() - started_at:.1f} 秒")
+            observed[service.name] = "ready"
             print(f"  ✓ {service.name:<10} {time.monotonic() - started_at:5.1f} s  {service.url}")
 
         print(f"\n全部就緒。紀錄在 {LOGS}，Ctrl+C 停止。")
-        if args.dashboard:
-            print(f"儀表板：http://127.0.0.1:{args.dashboard_port}")
+        dashboard_url = f"http://127.0.0.1:{args.dashboard_port}" if args.dashboard else None
+        if dashboard_url:
+            print(f"儀表板：{dashboard_url}")
+        emit("launcher", "ready", url=dashboard_url)
+        monitored = [(s.name, s.ready, "ready") for s in started]
+        if args.rabbitmq == "external":
+            monitored.insert(0, ("rabbitmq", amqp_ready, "external"))
+            observed["rabbitmq"] = "external"
+        next_probe = time.monotonic() + 3
         while True:
             for service in started:
                 if service.process.poll() is not None:
+                    detail = f"程式結束（exit {service.process.returncode}）"
+                    emit(service.name, "failed", detail=detail)
+                    observed[service.name] = "failed"
                     print(f"\n✗ {service.name} 結束了（exit {service.process.returncode}）\n{tail(Path(service.log.name))}")
                     raise SystemExit(1)
+            if args.launcher_events and time.monotonic() >= next_probe:
+                for name, probe, healthy in monitored:
+                    current = healthy if probe() else "unhealthy"
+                    if current != observed[name]:
+                        observed[name] = current
+                        detail = "健康檢查未通過" if current == "unhealthy" else "健康檢查通過"
+                        emit(name, current, detail=detail)
+                next_probe = time.monotonic() + 3
             time.sleep(1)
     except KeyboardInterrupt:
         pass
     finally:
         if started:
+            emit("launcher", "stopping")
             print("\n停止")
         for service in reversed(started):
             stop(service)
-            service.log.close()
+            if service.log:
+                service.log.close()
+            if observed.get(service.name) != "failed":
+                emit(service.name, "stopped")
             print(f"  · {service.name}")
         if status:
             status.stop()
+        if rabbitmq_files:
+            rabbitmq_files.cleanup()
 
 
 if __name__ == "__main__":
