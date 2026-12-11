@@ -24,7 +24,14 @@ public static class Routes
         new("1200-OVER-ETCH", "ETCH-DEMO-01", "ET-DEMO-B"),
     ]);
 
-    public static readonly IReadOnlyDictionary<string, Route> All = new Dictionary<string, Route> { [EtchDemo.RouteId] = EtchDemo };
+    public static readonly Route[] QualificationRoutes =
+    [
+        new("QUAL-ETCH-A", [EtchDemo.Steps[0]]),
+        new("QUAL-ETCH-B", [EtchDemo.Steps[1]]),
+    ];
+
+    public static readonly IReadOnlyDictionary<string, Route> All =
+        QualificationRoutes.Prepend(EtchDemo).ToDictionary(route => route.RouteId);
 }
 
 /// <summary>
@@ -37,6 +44,7 @@ public sealed record Lot(
     int Priority = LotService.DefaultPriority, string? DueAt = null, string? WaitingSince = null, string? SelectedEquipmentId = null,
     string? QTimeDueAt = null, bool QTimeReleased = false)
 {
+    public bool IsQualification => Routes.QualificationRoutes.Any(route => route.RouteId == RouteId);
     public string? EquipmentId => SelectedEquipmentId ?? Step?.EquipmentId;
     public Route Route => Routes.All[RouteId];
     public RouteStep? Step => StepIndex < Route.Steps.Count ? Route.Steps[StepIndex] : null;

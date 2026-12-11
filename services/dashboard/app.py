@@ -20,6 +20,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).parent))
 from fab_ops import FAULTS, FabClient, FabError  # noqa: E402
 from fab_state import AmqpSubscriber, FabState, JsonlTail  # noqa: E402
+from qualification_ui import qualification_panel  # noqa: E402
 from lot_trace import timeline  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -167,7 +168,7 @@ with st.sidebar:
     def next_steps():
         st.subheader("下一站")
         try:
-            waiting = [lot for lot in fab.lots() if lot["state"] == "WAITING" and lot["stepIndex"] > 0]
+            waiting = [lot for lot in fab.lots() if lot["state"] == "WAITING" and lot["stepIndex"] > 0 and not lot.get("isQualification")]
         except FabError:
             waiting = []
         auto_now = bool((dispatch_config() or {}).get("enabled"))
@@ -672,6 +673,7 @@ def dashboard():
     equipment_panel(equipment)
     hold_workbench(lots)
     maintenance_panel()
+    qualification_panel(fab, lots)
     left, right = st.columns([3, 2])
     with left:
         control_charts(snapshot["measurements"])

@@ -73,9 +73,9 @@ public static class MesApi
             ? Results.Json(new { error = "unknown_lot" }, statusCode: StatusCodes.Status404NotFound)
             : Results.Json(lots.History(lotId)));
 
-        app.MapPost("/lots/{lotId}/track-in", async (string lotId, CancellationToken cancellation) =>
+        app.MapPost("/lots/{lotId}/track-in", async (string lotId, string? equipmentId, CancellationToken cancellation) =>
         {
-            var result = await trackIn.RunAsync(lotId, cancellation);
+            var result = await trackIn.RunAsync(lotId, cancellation, equipmentId, manual: true);
             return result.Lot is { } lot ? Results.Json(View(lots, lot))
                 : Results.Json(new { error = "eap_rejected", eap = result.Eap }, statusCode: result.Status);
         });
@@ -102,18 +102,33 @@ public static class MesApi
             DateTimeOffset? before, int? limit, int? offset) =>
             Results.Json(lots.MaintenanceHistory(equipmentId, chamber, from, to, before, limit ?? 50, offset ?? 0)));
 
+        app.MapGet("/equipment/qualifications", (bool? activeOnly) => Results.Json(lots.Qualifications(activeOnly ?? false)));
+        app.MapPost("/equipment/qualifications", (OpenQualification request) => Results.Json(lots.OpenEquipmentQualification(request)));
+        app.MapPost("/equipment/qualifications/{id:long}/lots", (long id, PlanQualification request) =>
+            Results.Json(View(lots, lots.PlanEquipmentQualification(id, request))));
+        app.MapPost("/equipment/qualifications/{id:long}/lots/{lotId}/result", (long id, string lotId, QualificationResult request) =>
+            Results.Json(lots.SaveQualificationResult(id, lotId, request)));
+        app.MapPost("/equipment/qualifications/{id:long}/release", (long id, ReleaseQualification request) =>
+            Results.Json(lots.ReleaseEquipmentQualification(id, request)));
+
         app.MapGet("/outbox", (string? status) => Results.Json(lots.Outbox(status)));
         return app;
     }
 
     /// <summary>API 回傳的批次：加上目前這一站與有效的 hold。</summary>
-    public static object View(LotService lots, Lot lot) => new
+    public static object View(LotService lots, Lot lot)
     {
-        lot.LotId, lot.CarrierId, lot.Product, lot.RouteId, lot.State, lot.StepIndex,
-        operation = lot.Step?.Operation, lot.EquipmentId, eligibleEquipmentIds = lots.EligibleEquipment(lot), ppid = lot.Step?.Ppid,
-        onHold = lots.Holds(lot.LotId, activeOnly: true).Count > 0,
-        activeHolds = lots.Holds(lot.LotId, activeOnly: true),
-        lot.PauseRequested, lot.WaferIds, lot.CreatedAt, lot.UpdatedAt,
-        lot.Priority, lot.DueAt, lot.WaitingSince, lot.QTimeDueAt, qTimeStatus = lots.QTimeStatus(lot),
-    };
+        var eligibleEquipmentIds = lots.EligibleEquipment(lot);
+        var activeHolds = lots.Holds(lot.LotId, activeOnly: true);
+        return new
+        {
+            lot.LotId, lot.CarrierId, lot.Product, lot.RouteId, lot.State, lot.StepIndex, lot.IsQualification,
+            operation = lot.Step?.Operation,
+            equipmentId = lot.IsQualification && lot.State == LotState.Waiting ? eligibleEquipmentIds.SingleOrDefault() : lot.EquipmentId,
+            eligibleEquipmentIds, ppid = lot.Step?.Ppid,
+            onHold = activeHolds.Count > 0, activeHolds,
+            lot.PauseRequested, lot.WaferIds, lot.CreatedAt, lot.UpdatedAt,
+            lot.Priority, lot.DueAt, lot.WaitingSince, lot.QTimeDueAt, qTimeStatus = lots.QTimeStatus(lot),
+        };
+    }
 }
