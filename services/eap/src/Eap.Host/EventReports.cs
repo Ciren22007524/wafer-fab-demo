@@ -18,7 +18,7 @@ public static class EventReports
     {
         [10] = [Svid.Clock, Svid.LotId, Dvid.WaferId, Dvid.Slot, Dvid.Location, Dvid.SubstrateLocationState, Dvid.SubstrateProcessingState],
         [20] = [Svid.Clock, Svid.LotId, Svid.CurrentPpid],
-        [21] = [Svid.Clock, Svid.LotId],
+        [21] = [Svid.Clock, Svid.LotId, Dvid.ParticleCountsByChamber],
         [30] = [Svid.Clock, Svid.LotId, Dvid.WaferId, Dvid.Slot, Dvid.Location, Dvid.MeasurementValue, Dvid.MeasurementUnit],
         // integrated metrology：蝕刻深度與實際用的蝕刻時間（R2R 用），配方取自 CurrentPpid。
         [31] = [Svid.Clock, Svid.LotId, Svid.CurrentPpid, Dvid.WaferId, Dvid.Slot, Dvid.Location, Dvid.MeasurementValue, Dvid.MeasurementUnit, Dvid.EtchTime],
@@ -146,10 +146,27 @@ public sealed class EventTranslator(string equipmentId, EventSequencer sequencer
             PrJobState = Enum<ProcessJobState>(Dvid.PrJobState),
             CtrlJobId = Text(Dvid.CtrlJobId) is { Length: > 0 } ctrlJobId ? ctrlJobId : null,
             CtrlJobState = Enum<ControlJobState>(Dvid.CtrlJobState),
+            ParticleCountsByChamber = values.TryGetValue(Dvid.ParticleCountsByChamber, out var particles)
+                ? ReadParticleCounts(particles) : null,
             Maintenance = ceid == Ceid.MaintenanceRecorded
                 ? DecodeMaintenance(values.GetValueOrDefault(Dvid.MaintenanceRecord)) : null,
             Secs = new SecsRef(6, 11, ceid),
         };
+    }
+
+    private static IReadOnlyDictionary<string, uint>? ReadParticleCounts(Item item)
+    {
+        if (item.Format != SecsFormat.List || item.Count == 0)
+            return null;
+        var counts = new Dictionary<string, uint>(StringComparer.Ordinal);
+        foreach (var entry in item.Items)
+        {
+            if (entry is not { Format: SecsFormat.List, Count: 2 } || entry[0].Format != SecsFormat.ASCII
+                || entry[1] is not { Format: SecsFormat.U4, Count: 1 }
+                || !counts.TryAdd(entry[0].GetString(), entry[1].FirstValue<uint>()))
+                return null;
+        }
+        return counts;
     }
 
     private static MaintenanceReport DecodeMaintenance(Item? item)

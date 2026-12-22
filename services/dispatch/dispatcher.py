@@ -200,6 +200,18 @@ class Dispatcher:
             return events
         if self.pm_every and self.since_pm >= self.pm_every:
             return events + [self._start_pm(now)]
+        verification = next((lot for lot in lots if lot.get("automaticQualification") and lot["state"] == "WAITING"
+                             and not lot["onHold"] and self.equipment_id in lot["eligibleEquipmentIds"]
+                             and self.retry_after.get(lot["lotId"], 0) <= now), None)
+        if verification is not None:
+            try:
+                self.fab.run_lot(verification, self.progress)
+            except FabError as error:
+                self.retry_after[verification["lotId"]] = now + RETRY_SECONDS
+                return events + [self._event("QUALIFICATION_DISPATCH_FAILED", lot=verification, reason=str(error))]
+            self.equipment_state = "RUNNING"
+            self.retry_after.pop(verification["lotId"], None)
+            return events + [self._event("QUALIFICATION_DISPATCHED", lot=verification, reason="作業員已登錄粒子驗證批")]
         queue = self.queue(lots, now)
         ready = [row for row in queue if row["rank"] is not None]
         if not ready:

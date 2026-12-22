@@ -28,8 +28,24 @@ public sealed class EventIntake(LotService lots, Action<string, Dictionary<strin
         if (kind == MaintenanceReport.Kind)
             return ApplyMaintenance(root, routingKey, sender);
         if (Str(root, "eventId") is { } eventId && kind is not null)
-            return lots.ApplyEapEvent(eventId, kind, Str(root, "lotId"), Str(root, "equipmentId"), Str(root, "ppid"));
+        {
+            var equipment = Str(root, "equipmentId");
+            var particles = sender == "eap" && equipment is not null
+                && routingKey.Split('.') is ["eap", _, var routedTool] && routedTool == equipment
+                && root.TryGetProperty("particleCountsByChamber", out var value) && value.ValueKind == JsonValueKind.Object
+                ? ReadParticleCounts(value) : null;
+            return lots.ApplyEapEvent(eventId, kind, Str(root, "lotId"), equipment, Str(root, "ppid"), particles);
+        }
         return false;
+    }
+
+    private static Dictionary<string, uint> ReadParticleCounts(JsonElement value)
+    {
+        var counts = new Dictionary<string, uint>(StringComparer.Ordinal);
+        foreach (var property in value.EnumerateObject())
+            if (property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetUInt32(out var count))
+                counts.TryAdd(property.Name, count);
+        return counts;
     }
 
     private bool ApplyMaintenance(JsonElement root, string route, string? sender)

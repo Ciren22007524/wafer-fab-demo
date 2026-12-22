@@ -66,16 +66,21 @@ MES 由 RabbitMQ 接收 EAP 發出的 `MAINTENANCE_RECORDED`，存入 SQLite。�
 ## 設備驗證與復機
 
 作業員以既有維修紀錄登錄設備待驗證。匯入舊維修紀錄可繼續用於查詢。待驗證設備從生產批的
-`eligibleEquipmentIds` 移除，MES 在手動開工和派工開工前都會檢查。在手動安排與開工前，系統不會建立或執行驗證批。
+`eligibleEquipmentIds` 移除，MES 在手動開工和派工開工前都會檢查。由作業員登錄驗證批。登錄時可指定粒子上限，讓已啟用的派工服務在指定機台空閒時自動開工。
 
 | 方法 | 路徑 | 欄位與規則 |
 | --- | --- | --- |
 | GET | `/equipment/qualifications?activeOnly=true` | 查詢設備、維修工單、驗證批和簽核紀錄。省略篩選可查已復機紀錄。 |
 | POST | `/equipment/qualifications` | `{equipmentId, recordId, operator}`。設備有生產批加工、開工預約或已有待驗證工單時回 409。 |
-| POST | `/equipment/qualifications/{id}/lots` | `{lotId, carrierId, ppid, waferCount, operator}`。驗證批走一站，可選 `ET-DEMO-A` 或 `ET-DEMO-B`。 |
-| POST | `/lots/{lotId}/track-in?equipmentId=...` | 驗證批限指定設備，須從人工 HTTP 入口開工。 |
-| POST | `/equipment/qualifications/{id}/lots/{lotId}/result` | `{operator, parameter, value, lower, upper, unit, note}`。加工完成後可登錄一筆量測，以含端點上下限判定。 |
+| POST | `/equipment/qualifications/{id}/lots` | `{lotId, carrierId, ppid, waferCount, operator, particleUpperLimit?}`。驗證批走一站，可選 `ET-DEMO-A` 或 `ET-DEMO-B`。 |
+| POST | `/lots/{lotId}/track-in?equipmentId=...` | 驗證批限指定設備。未設定粒子上限的驗證批由人工 HTTP 入口開工。 |
+| POST | `/equipment/qualifications/{id}/lots/{lotId}/result` | `{operator, parameter, value, lower, upper, unit, note}`。人工驗證批加工完成後可登錄一筆量測，以含端點上下限判定。 |
 | POST | `/equipment/qualifications/{id}/release` | `{operator, note}`。最近一批須驗證通過且沒有未解除的 lot hold，才接受復機簽核。 |
+
+設定 `particleUpperLimit` 的驗證批採設備量測。EAP 在 `PROCESS_COMPLETED` 回報各腔體的最高每片粒子數，
+MES 在同一交易記錄批次完成與粒子結果，並保留來源事件 ID。維修腔體缺少量測值時判定失敗，可另安排驗證批。
+結果通過後仍須人工簽核復機。
+
 
 ## 一致性規則
 

@@ -125,7 +125,7 @@ public static class MesApi
             lot.LotId, lot.CarrierId, lot.Product, lot.RouteId, lot.State, lot.StepIndex, lot.IsQualification,
             operation = lot.Step?.Operation,
             equipmentId = lot.IsQualification && lot.State == LotState.Waiting ? eligibleEquipmentIds.SingleOrDefault() : lot.EquipmentId,
-            eligibleEquipmentIds, ppid = lot.Step?.Ppid,
+            eligibleEquipmentIds, ppid = lot.Step?.Ppid, automaticQualification = lots.IsAutomaticQualification(lot),
             onHold = activeHolds.Count > 0, activeHolds,
             lot.PauseRequested, lot.WaferIds, lot.CreatedAt, lot.UpdatedAt,
             lot.Priority, lot.DueAt, lot.WaitingSince, lot.QTimeDueAt, qTimeStatus = lots.QTimeStatus(lot),

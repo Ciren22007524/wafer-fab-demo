@@ -169,3 +169,8 @@ EAP 加上 `--wafer-map-dir <資料夾>` 時，每片晶圓圖另存成 `{waferI
 起訖時間須含時區，EAP 轉成 UTC。`action`、`result` 為必填，`partsReplaced` 選填，各最多 1,000 字元。
 同一台設備重送時沿用 `recordId`。模擬設備的 `POST /maintenance/records` 接收這份 JSON，回 202 表示已接受傳送或暫存，
 可用 [MES API](mes-api.md#設備維修履歷) 確認入庫。設備尚未啟用維修回報時回 503，可用原紀錄重試。
+
+
+`PROCESS_COMPLETED.particleCountsByChamber` 是各腔體的最高每片模擬粒子數。
+設備以 `DVID 2021`（由腔體 ASCII 和 U4 粒子數配對的清單）附在完成事件。
+MES 只採用維修工單指定腔體的粒子數。

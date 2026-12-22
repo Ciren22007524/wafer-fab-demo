@@ -57,6 +57,7 @@ public sealed record EapEvent
     /// <summary>RMS_CHECK：配方檢查是否通過；Reason 為未通過原因。</summary>
     public bool? Ok { get; init; }
     public string? Reason { get; init; }
+    public IReadOnlyDictionary<string, uint>? ParticleCountsByChamber { get; init; }
     public MaintenanceReport? Maintenance { get; init; }
     public SecsRef? Secs { get; init; }
 

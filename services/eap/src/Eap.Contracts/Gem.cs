@@ -74,6 +74,7 @@ public static class Dvid
     /// <summary>這片實際用的蝕刻時間（秒，F4）：配方的 etchTimeS，或 process job 帶的 R2R 調整值。</summary>
     public const uint EtchTime = 2019;
     public const uint MaintenanceRecord = 2020;
+    public const uint ParticleCountsByChamber = 2021;
 }
 
 /// <summary>
