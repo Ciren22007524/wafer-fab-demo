@@ -14,7 +14,7 @@ internal sealed class TrackInService(LotService lots, IEapCommands eap, IR2rAdvi
     public async Task<EapReply> PrepareAsync(string lotId, string equipmentId, CancellationToken cancellation)
     {
         var (lot, step) = lots.CheckTrackIn(lotId);
-        if (lot.IsQualification)
+        if (lot.IsQualification && !lots.IsAutomaticQualification(lot))
             throw new MesException(409, "qualification_manual_only", "an operator must start the verification lot");
         var selected = lots.SelectTool(lot, step, equipmentId);
         return await eap.RegisterAsync(LotService.RegisterPayload(lot), cancellation, equipmentId: selected.EquipmentId);
@@ -30,7 +30,7 @@ internal sealed class TrackInService(LotService lots, IEapCommands eap, IR2rAdvi
     private async Task<TrackInResult> StartAsync(string lotId, string? equipmentId, bool manual, CancellationToken cancellation)
     {
         var (lot, routeStep) = lots.CheckTrackIn(lotId);
-        if (lot.IsQualification && !manual)
+        if (lot.IsQualification && !manual && !lots.IsAutomaticQualification(lot))
             throw new MesException(409, "qualification_manual_only", "an operator must start the verification lot");
         var step = lots.SelectTool(lot, routeStep, equipmentId);
         var advice = r2r is null || lot.IsQualification ? null : await r2r.RecommendAsync(lot, step, cancellation);

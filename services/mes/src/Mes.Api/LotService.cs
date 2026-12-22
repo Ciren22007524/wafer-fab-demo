@@ -111,7 +111,7 @@ public sealed partial class LotService
     /// </summary>
     public (Lot Lot, bool Created) CreateLot(CreateLotRequest request) => CreateLot(request, null, null);
 
-    private (Lot Lot, bool Created) CreateLot(CreateLotRequest request, long? qualificationId, string? planner)
+    private (Lot Lot, bool Created) CreateLot(CreateLotRequest request, long? qualificationId, string? planner, int? particleUpperLimit = null)
     {
         var lotId = request.LotId ?? "";
         var carrierId = request.CarrierId ?? "";
@@ -145,7 +145,7 @@ public sealed partial class LotService
             {
                 if (existing.CarrierId == carrierId && existing.WaferIds.SequenceEqual(wafers) && existing.RouteId == routeId && existing.Product == product
                     && existing.Priority == priority && existing.DueAt == dueAt
-                    && (qualificationId is null || FindQualification(db, tx, qualificationId.Value).Attempts.Any(a => a.LotId == lotId && a.PlannedBy == planner)))
+                    && (qualificationId is null || FindQualification(db, tx, qualificationId.Value).Attempts.Any(a => a.LotId == lotId && a.PlannedBy == planner && a.ParticleUpperLimit == particleUpperLimit)))
                     return (existing, false);
                 throw new MesException(409, "lot_exists", $"lot {lotId} already exists with different content");
             }
@@ -166,9 +166,10 @@ public sealed partial class LotService
             if (qualification is not null)
             {
                 Execute(db, tx, """
-                    INSERT INTO qualification_attempt (qualification_id, lot_id, planned_by, planned_at)
-                    VALUES ($qualification, $lot, $planner, $at)
-                    """, ("$qualification", qualification.Id), ("$lot", lotId), ("$planner", planner), ("$at", now));
+                    INSERT INTO qualification_attempt (qualification_id, lot_id, planned_by, planned_at, particle_upper_limit)
+                    VALUES ($qualification, $lot, $planner, $at, $limit)
+                    """, ("$qualification", qualification.Id), ("$lot", lotId), ("$planner", planner), ("$at", now),
+                    ("$limit", particleUpperLimit));
                 AddHistory(db, tx, lot, "QUALIFICATION_PLANNED", "API", $"#{qualification.Id} by {planner}",
                     equipmentId: qualification.EquipmentId, ppid: lot.Step?.Ppid);
             }
@@ -483,7 +484,7 @@ public sealed partial class LotService
     /// 套用 EAP 事件（contracts/eap-events.md）：PROCESS_STARTED → track-in，PROCESS_COMPLETED → track-out。
     /// 以 eventId 去重（和狀態變更同一個交易），RabbitMQ 重送不會重複過站。回傳 true 表示有改變。
     /// </summary>
-    public bool ApplyEapEvent(string eventId, string kind, string? lotId, string? equipmentId = null, string? ppid = null)
+    public bool ApplyEapEvent(string eventId, string kind, string? lotId, string? equipmentId = null, string? ppid = null, IReadOnlyDictionary<string, uint>? particleCountsByChamber = null)
     {
         if (kind is not ("PROCESS_STARTED" or "PROCESS_COMPLETED") || lotId is null)
             return false;
@@ -501,7 +502,10 @@ public sealed partial class LotService
                 StartWaitingLot(db, tx, lot, "EAP", "equipment started processing", eventId);
             }
             else if (kind == "PROCESS_COMPLETED" && lot.State == LotState.Running)
+            {
                 TrackOut(db, tx, lot, "EAP", eventId);
+                RecordParticleResult(db, tx, lot, eventId, particleCountsByChamber);
+            }
             // 一般情況：API track-in 後機台回報開工，記下確認即可
             else if (kind == "PROCESS_STARTED" && lot.State == LotState.Running)
                 AddHistory(db, tx, lot, "PROCESS_STARTED", "EAP", "equipment confirmed processing started", eventId,

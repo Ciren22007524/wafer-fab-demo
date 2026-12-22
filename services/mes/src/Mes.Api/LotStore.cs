@@ -95,6 +95,9 @@ public sealed partial class LotService
         Execute(db, null, "PRAGMA journal_mode = WAL;");
         Execute(db, null, Schema);
         Execute(db, null, QualificationSchema);
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('qualification_attempt') WHERE name = 'particle_upper_limit'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE qualification_attempt ADD COLUMN particle_upper_limit INTEGER;");
         // 加入派工欄位之前建立的資料庫：補上欄位，等待起點先用最後更新時間。
         var columns = new HashSet<string>();
         using (var info = Command(db, null, "PRAGMA table_info(lots)"))

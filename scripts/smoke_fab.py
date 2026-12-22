@@ -100,27 +100,27 @@ def exercise_qualification(client):
         raise RuntimeError(f"{path} 應拒絕操作（{error}）")
 
     blocked(f"lots/{production}/track-in")
-    release = {"operator": "engineer.smoke", "note": "確認壓力達規格"}
-    for n, measure in enumerate((45.0, 30.5), start=1):
+    release = {"operator": "engineer.smoke", "note": "確認粒子數達規格"}
+    for n, limit in enumerate((0, 10), start=1):
         lot = f"LOT-E2E-QA-{n}"
+        client.configure_dispatch(enabled=False)
         planned = client.mes_call("POST", f"{prefix}/lots", {
             "lotId": lot, "carrierId": f"FOUP-E2E-QA-{n}", "ppid": "ET-DEMO-B",
-            "operator": "worker.smoke", "waferCount": 2,
+            "operator": "worker.smoke", "waferCount": 2, "particleUpperLimit": limit,
         })
-        if planned["state"] != "WAITING" or not planned["isQualification"]:
-            raise RuntimeError(f"驗證批應等待人工開工：{planned}")
-        client.wait("驗證批已完成設備登記", lambda: not client.outbox("PENDING"))
-        if client.dispatch_queue()["queue"] or client.lot(lot)["state"] != "WAITING":
-            raise RuntimeError("待驗證設備或驗證批進入自動派工")
+        if planned["state"] != "WAITING" or not planned["automaticQualification"]:
+            raise RuntimeError(f"驗證批應等待已啟用的自動派工：{planned}")
         blocked(f"{prefix}/release", release, "qualification_not_passed")
-        client.run_lot(lot, equipment_id=equipment)
-        client.wait("驗證批加工完成", lambda: client.lot(lot)["state"] == "COMPLETED")
-        saved = client.mes_call("POST", f"{prefix}/lots/{lot}/result", {
-            "operator": "worker.smoke", "parameter": "chamberPressure", "unit": "mTorr",
-            "value": measure, "lower": 30.0, "upper": 31.0, "note": "作業員登錄模擬量測",
-        })
-        if saved["attempts"][-1]["result"]["passed"] != (n == 2):
-            raise RuntimeError(f"驗證判定不符：{saved}")
+
+        client.configure_dispatch(enabled=True)
+        client.wait("驗證批由派工開工", lambda: any(event["kind"] == "QUALIFICATION_DISPATCHED"
+                    for event in client.dispatch_decisions(lot)), seconds=40)
+        client.wait("設備回傳粒子結果", lambda: client.lot(lot)["state"] == "COMPLETED")
+        saved = next(case for case in client.mes_call("GET", "equipment/qualifications") if case["id"] == qualification["id"])
+        result = saved["attempts"][-1]["result"]
+        if (not result or result["parameter"] != "particle" or result["passed"] != (n == 2)
+                or not result["sourceEventId"] or "PM2" not in result["note"]):
+            raise RuntimeError(f"粒子驗證結果不符：{saved}")
         if client.lot(production)["state"] != "WAITING":
             raise RuntimeError("簽核前不得派出任何生產批")
     released = client.mes_call("POST", f"{prefix}/release", release)
@@ -128,7 +128,7 @@ def exercise_qualification(client):
         raise RuntimeError(f"復機簽核履歷不符：{released}")
     client.wait("復機後恢復派工", lambda: any(event["kind"] == "DISPATCHED"
                 for event in client.dispatch_decisions(production)))
-    print("復機驗收通過：人工安排與開工 → 首次驗證失敗 → 再驗通過 → 人員簽核 → 恢復派工")
+    print("復機驗收通過：人工安排 → 自動開工和回填 PM2 粒子量測 → 首次失敗、再驗通過 → 簽核恢復派工")
 
 
 def exercise_dual(client, verify_shadow, verify_q_time=False):

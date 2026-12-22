@@ -3,14 +3,14 @@ using Microsoft.Data.Sqlite;
 namespace Mes.Api;
 
 public sealed record OpenQualification(string? EquipmentId, string? RecordId, string? Operator);
-public sealed record PlanQualification(string? LotId, string? CarrierId, string? Ppid, int WaferCount, string? Operator);
-public sealed record QualificationResult(string? Operator, string? Parameter, double? Value, double? Lower, double? Upper, string? Unit, string? Note)
+public sealed record PlanQualification(string? LotId, string? CarrierId, string? Ppid, int WaferCount, string? Operator, int? ParticleUpperLimit = null);
+public sealed record QualificationResult(string? Operator, string? Parameter, double? Value, double? Lower, double? Upper, string? Unit, string? Note, string? SourceEventId = null)
 {
     public bool Passed => Value >= Lower && Value <= Upper;
 }
 public sealed record ReleaseQualification(string? Operator, string? Note);
 public sealed record QualificationAttempt(string LotId, string PlannedBy, string PlannedAt, string LotState, string Ppid,
-    string? RecordedAt, QualificationResult? Result);
+    string? RecordedAt, QualificationResult? Result, int? ParticleUpperLimit);
 public sealed record Qualification(long Id, string EquipmentId, string RecordId, string WorkOrderId, string Chamber, string OpenedBy,
     string OpenedAt, string? ReleasedAt, string? ReleasedBy, string? ReleaseNote, IReadOnlyList<QualificationAttempt> Attempts);
 
@@ -37,7 +37,8 @@ public sealed partial class LotService
             planned_by TEXT NOT NULL,
             planned_at TEXT NOT NULL,
             recorded_at TEXT,
-            result TEXT
+            result TEXT,
+            particle_upper_limit INTEGER
         );
         """;
 
@@ -71,7 +72,7 @@ public sealed partial class LotService
     private static List<QualificationAttempt> ReadAttempts(SqliteConnection db, SqliteTransaction? tx, long id)
     {
         using var command = Command(db, tx, """
-            SELECT a.lot_id, a.planned_by, a.planned_at, l.state, l.route_id, a.recorded_at, a.result
+            SELECT a.lot_id, a.planned_by, a.planned_at, l.state, l.route_id, a.recorded_at, a.result, a.particle_upper_limit
             FROM qualification_attempt a JOIN lots l USING (lot_id) WHERE a.qualification_id = $id ORDER BY a.id
             """, ("$id", id));
         using var reader = command.ExecuteReader();
@@ -79,7 +80,8 @@ public sealed partial class LotService
         while (reader.Read())
             results.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                 Routes.All[reader.GetString(4)].Steps[0].Ppid, Text(reader, 5),
-                Text(reader, 6) is { } result ? System.Text.Json.JsonSerializer.Deserialize<QualificationResult>(result) : null));
+                Text(reader, 6) is { } result ? System.Text.Json.JsonSerializer.Deserialize<QualificationResult>(result) : null,
+                reader.IsDBNull(7) ? null : reader.GetInt32(7)));
         return results;
     }
 
@@ -153,7 +155,48 @@ public sealed partial class LotService
         var actor = QualificationActor(plan.Operator);
         var route = Routes.QualificationRoutes.SingleOrDefault(route => route.Steps[0].Ppid == plan.Ppid)
             ?? throw new MesException(400, "invalid_qualification_recipe", "select ET-DEMO-A or ET-DEMO-B");
-        return CreateLot(new(plan.LotId, plan.CarrierId, null, plan.WaferCount, "QUALIFICATION", route.RouteId), id, actor).Lot;
+        if (plan.ParticleUpperLimit is < 0)
+            throw new MesException(400, "invalid_particle_limit", "particle upper limit must be nonnegative");
+        return CreateLot(new(plan.LotId, plan.CarrierId, null, plan.WaferCount, "QUALIFICATION", route.RouteId),
+            id, actor, plan.ParticleUpperLimit).Lot;
+    }
+
+    private static int? ParticleUpperLimit(SqliteConnection db, SqliteTransaction? tx, string lotId)
+    {
+        using var command = Command(db, tx, "SELECT particle_upper_limit FROM qualification_attempt WHERE lot_id = $lot",
+            ("$lot", lotId));
+        return command.ExecuteScalar() is long limit ? (int)limit : null;
+    }
+
+    internal bool IsAutomaticQualification(Lot lot)
+    {
+        if (!lot.IsQualification)
+            return false;
+        using var db = Open();
+        return ParticleUpperLimit(db, null, lot.LotId).HasValue;
+    }
+
+    private void RecordParticleResult(SqliteConnection db, SqliteTransaction tx, Lot lot, string eventId,
+        IReadOnlyDictionary<string, uint>? counts)
+    {
+        if (!lot.IsQualification || ParticleUpperLimit(db, tx, lot.LotId) is not { } limit)
+            return;
+        using var command = Command(db, tx, """
+            SELECT m.chamber FROM qualification_attempt a JOIN equipment_qualification q ON q.id = a.qualification_id
+            JOIN equipment_maintenance m ON m.equipment_id = q.equipment_id AND m.record_id = q.record_id
+            WHERE a.lot_id = $lot
+            """, ("$lot", lot.LotId));
+        var chamber = (string)command.ExecuteScalar()!;
+        uint? count = counts?.TryGetValue(chamber, out var value) == true ? value : null;
+        var result = new QualificationResult("EAP", "particle", count, 0, limit, "particles/wafer",
+            count.HasValue ? $"Maximum simulated particle count on {chamber}"
+                : $"Missing particle measurement on {chamber}. Repeat verification.", eventId);
+        Execute(db, tx, """
+            UPDATE qualification_attempt SET result = $result, recorded_at = $at WHERE lot_id = $lot AND result IS NULL
+            """, ("$result", System.Text.Json.JsonSerializer.Serialize(result)), ("$at", Now()), ("$lot", lot.LotId));
+        AddHistory(db, tx, lot, "QUALIFICATION_PARTICLE_RESULT", "EAP",
+            count.HasValue ? $"{chamber} max particle count: {count} (limit {limit})" : $"Missing particle measurement on {chamber}",
+            eventId, equipmentId: lot.EquipmentId, ppid: lot.Step?.Ppid);
     }
 
     public Qualification SaveQualificationResult(long id, string lotId, QualificationResult result)
@@ -165,7 +208,8 @@ public sealed partial class LotService
             || result.Unit?.Trim().Length is not (>= 1 and <= 40)
             || result.Note?.Trim().Length is not (>= 1 and <= 1000))
             throw new MesException(400, "invalid_qualification_result", "provide a measurement, valid limits, a unit and a note");
-        result = result with { Operator = actor, Parameter = result.Parameter!.Trim(), Unit = result.Unit!.Trim(), Note = result.Note!.Trim() };
+        result = result with { Operator = actor, Parameter = result.Parameter!.Trim(), Unit = result.Unit!.Trim(),
+            Note = result.Note!.Trim(), SourceEventId = null };
         lock (gate)
         {
             using var db = Open();
@@ -173,6 +217,8 @@ public sealed partial class LotService
             var qualification = FindQualification(db, tx, id);
             var attempt = qualification.Attempts.LastOrDefault(a => a.LotId == lotId)
                 ?? throw new MesException(404, "qualification_attempt_not_found", "lot does not belong to this qualification");
+            if (attempt.ParticleUpperLimit.HasValue)
+                throw new MesException(409, "equipment_result_required", "this qualification uses the equipment particle result");
             if (attempt.Result == result)
                 return qualification;
             if (qualification.ReleasedAt is not null || attempt.Result is not null || attempt.LotState != LotState.Completed)
