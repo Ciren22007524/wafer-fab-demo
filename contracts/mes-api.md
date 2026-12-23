@@ -82,6 +82,17 @@ MES 在同一交易記錄批次完成與粒子結果，並保留來源事件 ID�
 結果通過後仍須人工簽核復機。
 
 
+## 批次重工
+
+`POST /lots/{lotId}/rework` 接收 `operation`、`operator`、`reason`、`requestId`（UUID）、
+`expectedStepIndex` 和 `expectedReworkCount`。後兩個值從查詢批次的 `stepIndex` 和 `reworkCount` 取得。
+工程師可將生產批退回原路線上已完成的站點。批次必須在等待或已完工、沒有開工預約，
+且原 FOUP 未被其他生產中批次使用。重工同時保留有效 hold、增加重工次數、記錄人員與原因，
+並排入新站點的機台登記。已過站的履歷仍可查詢。同一請求重送只產生一筆重工紀錄。
+
+退回首站後，下一次過站會依設定建立新的 Q-time。退回後續站點時，從工程師確認重工起重新計時。
+之前的 Q-time 放行只適用於原本那次進站，有效的舊 hold 仍須確認處置。
+
 ## 一致性規則
 
 - **同一個交易**：批次狀態、hold、履歷、要送給 EAP 的指令（outbox）一起寫入 SQLite。
