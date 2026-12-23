@@ -20,15 +20,15 @@ public sealed class LotReworkTests
         const string lotId = "LOT-1";
         lots.CreateLot(new(lotId, "FOUP-1", null, 2, null, null));
         RunStep(lots, lotId, "first-original");
-        clock.Advance(TimeSpan.FromSeconds(5));
-        Assert.Equal(1, lots.ExpireQTime());
-        var oldQTime = Assert.Single(lots.Holds(lotId, activeOnly: true));
         var quality = lots.PlaceHold(lotId, "ENGINEER_HOLD", "API").Hold;
+        // 工程師先於 Q-time 背景巡檢送出重工，逾時也要留下 hold。
+        clock.Advance(TimeSpan.FromSeconds(5));
         var request = new ReworkLotRequest("1100-MAIN-ETCH", "engineer", "Repeat the first operation",
             Guid.NewGuid(), 1, 0);
         var moved = lots.ReworkLot(lotId, request);
         Assert.Equal((0, 1, null), (moved.StepIndex, moved.ReworkCount, moved.QTimeDueAt));
         Assert.Equal(2, lots.Holds(lotId, activeOnly: true).Count);
+        var oldQTime = Assert.Single(lots.Holds(lotId, activeOnly: true), hold => hold.ReasonCode == LotService.QTimeHoldReason);
         Assert.Equal("lot_on_hold", Assert.Throws<MesException>(() => lots.CheckTrackIn(lotId)).Error);
         Assert.Single(lots.Outbox(OutboxStatus.Pending));
         Assert.Equal(1, lots.ReworkLot(lotId, request).ReworkCount);

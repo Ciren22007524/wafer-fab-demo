@@ -59,6 +59,7 @@ public sealed partial class LotService
                 ("$pending", OutboxStatus.Pending), ("$register", OutboxCommand.Register));
 
             var now = clock.GetUtcNow();
+            AddQTimeHold(db, tx, lot, Timestamp(now));
             var due = target > 0 && qTimeSeconds > 0 ? Timestamp(now.AddSeconds(qTimeSeconds)) : null;
             lot = UpdateLot(db, tx, lot, lot with
             {
