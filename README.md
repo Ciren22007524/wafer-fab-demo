@@ -93,6 +93,45 @@ poetry run python scripts/fab.py --fresh
 打開 <http://127.0.0.1:8501>，在左邊開工、注入故障（`drift` 給 FDC 抓、`focus-ring` 只有良率監控抓得到、`etch-rate` 只有 R2R 抓得到）、
 在畫面上解除 hold、做 PM 清潔，或打開自動派工投入一批批次。Ctrl+C 全部停止。細節見 [dashboard README](services/dashboard/README.md)。
 
+### 在公司電腦上跑（不裝 PyTorch）
+
+`poetry install` 會從 `download.pytorch.org` 下載 CUDA 版 PyTorch，檔案很大，公司網路也可能擋。
+只跑模擬廠和測試不需要 PyTorch、資料集或顯卡，用 pip 裝其餘套件即可。以下是 Windows PowerShell 的步驟。
+
+1. 安裝 Git、Python 3.12（不支援 3.13）、[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。
+2. 下載並安裝套件（套件清單和 [CI](.github/workflows/ci.yml) 相同，多一個 Streamlit）：
+
+   ```powershell
+   git clone https://github.com/Ciren22007524/wafer-fab-demo.git
+   cd wafer-fab-demo
+   py -3.12 -m venv .venv
+   .\.venv\Scripts\python -m pip install -r services/dispatch/requirements-aps.txt "pandas>=3.1.2,<4" "numpy>=2.5.5,<3" "matplotlib>=3.11.2,<4" "scikit-learn>=1.9.1,<2" "scipy>=1.18.1,<2" "paho-mqtt>=2.1,<3" "pillow>=13,<14" "pytest>=9.2,<10" "amqtt>=0.12.2,<0.13" "streamlit>=1.68,<2"
+   ```
+
+3. 啟動，看到「全部就緒」後打開 <http://127.0.0.1:8501>：
+
+   ```powershell
+   $env:NO_PROXY = "localhost,127.0.0.1"
+   .\.venv\Scripts\python scripts/fab.py --fresh
+   ```
+
+4. 跑測試（可選）：
+
+   ```powershell
+   .\.venv\Scripts\python -m pytest
+   dotnet test services/eap/Eap.sln
+   dotnet test services/mes/Mes.slnx
+   ```
+
+常見問題：
+
+- **卡在 `equipment` 後全部停掉**：設了 `HTTP_PROXY` 卻沒設 `NO_PROXY`，本機的就緒檢查會被送去 proxy。
+  `NO_PROXY` 等套件裝完再設，否則 pip 可能抓不到 Windows 的系統 proxy。
+- **防火牆跳窗**：模擬機台的 5000 port 監聽所有網路介面。這個展示只需要本機連線，不必允許外部存取。
+- **連接埠被占用**：會用到 1883、5000、8084–8088、8501，啟動程式會列出被占用的是哪一個。
+- **下載被擋**：安裝需要連到 GitHub、PyPI，第一次建置 .NET 需要連到 NuGet。
+- **沒有良率監控**：沒有 `output/wafer_cnn.pt` 時會略過，`focus-ring` 故障不會被抓到，其他功能照常。
+
 ### 各模組
 
 依照 [data/README.md](data/README.md) 下載 WM-811K，放到 `data/LSWMD.pkl`。
