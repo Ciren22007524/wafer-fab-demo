@@ -80,6 +80,8 @@ public static class MesApi
                 : Results.Json(new { error = "eap_rejected", eap = result.Eap }, statusCode: result.Status);
         });
 
+        app.MapPost("/lots/{lotId}/rework", (string lotId, ReworkLotRequest request) =>
+            Results.Json(View(lots, lots.ReworkLot(lotId, request))));
         app.MapPost("/lots/{lotId}/priority", (string lotId, PriorityRequest request) =>
             Results.Json(View(lots, lots.ChangePriority(lotId, request))));
 
@@ -122,7 +124,7 @@ public static class MesApi
         var activeHolds = lots.Holds(lot.LotId, activeOnly: true);
         return new
         {
-            lot.LotId, lot.CarrierId, lot.Product, lot.RouteId, lot.State, lot.StepIndex, lot.IsQualification,
+            lot.LotId, lot.CarrierId, lot.Product, lot.RouteId, lot.State, lot.StepIndex, lot.IsQualification, lot.ReworkCount,
             operation = lot.Step?.Operation,
             equipmentId = lot.IsQualification && lot.State == LotState.Waiting ? eligibleEquipmentIds.SingleOrDefault() : lot.EquipmentId,
             eligibleEquipmentIds, ppid = lot.Step?.Ppid, automaticQualification = lots.IsAutomaticQualification(lot),

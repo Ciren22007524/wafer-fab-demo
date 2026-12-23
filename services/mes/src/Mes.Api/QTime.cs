@@ -48,6 +48,7 @@ public sealed partial class LotService
                 WHERE state = 'WAITING' AND q_time_released = 0 AND q_time_due_at <= $now
                     AND NOT EXISTS (
                         SELECT 1 FROM holds h WHERE h.lot_id = lots.lot_id AND h.ref_id = $prefix || lots.step_index
+                            || CASE WHEN lots.rework_count = 0 THEN '' ELSE ':rework:' || lots.rework_count END
                     )
                 """, ("$now", now), ("$prefix", QTimeRefPrefix));
             foreach (var lot in expired)
@@ -57,7 +58,9 @@ public sealed partial class LotService
         }
     }
 
-    private static string QTimeRef(Lot lot) => FormattableString.Invariant($"{QTimeRefPrefix}{lot.StepIndex}");
+    private static string QTimeRef(Lot lot) => lot.ReworkCount == 0
+        ? FormattableString.Invariant($"{QTimeRefPrefix}{lot.StepIndex}")
+        : FormattableString.Invariant($"{QTimeRefPrefix}{lot.StepIndex}:rework:{lot.ReworkCount}");
 
     private void AddQTimeHold(SqliteConnection db, SqliteTransaction tx, Lot lot, string now)
     {

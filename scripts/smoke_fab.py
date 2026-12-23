@@ -131,6 +131,30 @@ def exercise_qualification(client):
     print("復機驗收通過：人工安排 → 自動開工和回填 PM2 粒子量測 → 首次失敗、再驗通過 → 簽核恢復派工")
 
 
+def exercise_rework(client):
+    client.configure_dispatch(enabled=False)
+    client.wait("復機後批次已離開機台", lambda: client.lot("LOT-E2E-PROD")["state"] != "RUNNING"
+                and client.equipment_state()["processState"] == "IDLE")
+    lot = "LOT-E2E-HOLD"
+    before = client.lot(lot)
+    request = {"operation": "1100-MAIN-ETCH", "operator": "engineer.smoke", "reason": "複驗後重做主蝕刻",
+               "requestId": str(uuid4()), "expectedStepIndex": before["stepIndex"],
+               "expectedReworkCount": before["reworkCount"]}
+    moved = client.mes_call("POST", f"lots/{lot}/rework", request)
+    retried = client.mes_call("POST", f"lots/{lot}/rework", request)
+    if moved["stepIndex"] != 0 or not moved["onHold"] or retried["reworkCount"] != 1:
+        raise RuntimeError(f"重工退站、保留 hold 或重送結果不符：{moved}")
+    hold = next(hold for hold in moved["activeHolds"] if hold["reasonCode"] == "ENGINEER_HOLD")
+    client.release(lot, hold["holdId"], "確認可重工")
+    client.run_lot(lot)
+    client.wait("重工後完成原站點", lambda: client.lot(lot)["stepIndex"] == 1)
+    history = client.history(lot)
+    if (sum(event["action"] == "REWORK" for event in history) != 1
+            or sum(event["action"] == "TRACK_OUT" and event["operation"] == request["operation"] for event in history) != 2):
+        raise RuntimeError(f"重工履歷不完整：{history}")
+    print("重工驗收通過：退回原站、保留 hold、重送去重、重走製程與保留履歷")
+
+
 def exercise_dual(client, verify_shadow, verify_q_time=False):
     lot = "LOT-E2E-DUAL"
     client.create_lot(lot, "FOUP-E2E-DUAL", priority=3 if verify_q_time else 1, wafer_count=3)
@@ -246,6 +270,7 @@ def main(argv=None):
                 else:
                     exercise(client)
                     exercise_qualification(client)
+                    exercise_rework(client)
             except Exception:
                 print(log_file.read_text(encoding="utf-8"), file=sys.stderr)
                 for name in ("mes", "eap", "fdc", "dispatch", "eap-02", "equipment-02"):

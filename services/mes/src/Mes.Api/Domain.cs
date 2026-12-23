@@ -42,7 +42,7 @@ public sealed record Lot(
     string LotId, string CarrierId, string Product, string RouteId, int StepIndex, string State,
     IReadOnlyList<string> WaferIds, bool PauseRequested, string CreatedAt, string UpdatedAt,
     int Priority = LotService.DefaultPriority, string? DueAt = null, string? WaitingSince = null, string? SelectedEquipmentId = null,
-    string? QTimeDueAt = null, bool QTimeReleased = false)
+    string? QTimeDueAt = null, bool QTimeReleased = false, int ReworkCount = 0)
 {
     public bool IsQualification => Routes.QualificationRoutes.Any(route => route.RouteId == RouteId);
     public string? EquipmentId => SelectedEquipmentId ?? Step?.EquipmentId;

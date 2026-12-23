@@ -18,7 +18,7 @@ public static class EventReports
     {
         [10] = [Svid.Clock, Svid.LotId, Dvid.WaferId, Dvid.Slot, Dvid.Location, Dvid.SubstrateLocationState, Dvid.SubstrateProcessingState],
         [20] = [Svid.Clock, Svid.LotId, Svid.CurrentPpid],
-        [21] = [Svid.Clock, Svid.LotId, Dvid.ParticleCountsByChamber],
+        [21] = [Svid.Clock, Svid.LotId, Svid.CurrentPpid, Dvid.ParticleCountsByChamber],
         [30] = [Svid.Clock, Svid.LotId, Dvid.WaferId, Dvid.Slot, Dvid.Location, Dvid.MeasurementValue, Dvid.MeasurementUnit],
         // integrated metrology：蝕刻深度與實際用的蝕刻時間（R2R 用），配方取自 CurrentPpid。
         [31] = [Svid.Clock, Svid.LotId, Svid.CurrentPpid, Dvid.WaferId, Dvid.Slot, Dvid.Location, Dvid.MeasurementValue, Dvid.MeasurementUnit, Dvid.EtchTime],
