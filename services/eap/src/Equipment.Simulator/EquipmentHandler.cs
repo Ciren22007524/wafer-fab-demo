@@ -27,6 +27,12 @@ public sealed class EquipmentState
     public Dictionary<uint, uint[]> Links { get; } = [];
     /// <summary>Host 以 S2F37 啟用的事件。</summary>
     public HashSet<uint> EnabledEvents { get; } = [];
+    /// <summary>Host 以 S2F23 要求的 trace：TRID → 要求。</summary>
+    public Dictionary<string, TraceRequest> Traces { get; } = [];
+    /// <summary>可以放進 trace 的 SVID；沒有感測訊號可播時為空。</summary>
+    public HashSet<uint> TraceVariables { get; set; } = [];
+    public IReadOnlyList<string> SensorNames { get; set; } = [];
+    public double TracePeriodS { get; set; }
     /// <summary>Host 以 S5F3 啟用回報的警報。</summary>
     public HashSet<uint> EnabledAlarms { get; } = [];
     /// <summary>目前發生中的警報。</summary>
@@ -59,15 +65,15 @@ public sealed record HandlerResult(SecsMessage? Reply, SecsMessage? S9, string O
 
 /// <summary>
 /// 機台端的訊息處理，與 socket 分離以便單元測試。
-/// 支援 S1F1／F3／F13／F17、S2F33／F35／F37／F41、S3F17、S5F3／F5、S7F5／F19、S14F9、S16F11；未建立通訊前除 S1F13 外一律回 SxF0；
+/// 支援 S1F1／F3／F11／F13／F17、S2F23／F33／F35／F37／F41、S3F17、S5F3／F5、S7F5／F19、S14F9、S16F11；未建立通訊前除 S1F13 外一律回 SxF0；
 /// 不認得的 stream 送 S9F3、不認得的 function 送 S9F5。
 /// </summary>
 public sealed class EquipmentHandler(EquipmentState state)
 {
     private static readonly Dictionary<byte, byte[]> Supported = new()
     {
-        [1] = [1, 3, 13, 17],
-        [2] = [33, 35, 37, 41],
+        [1] = [1, 3, 11, 13, 17],
+        [2] = [23, 33, 35, 37, 41],
         [3] = [17],
         [5] = [3, 5],
         [7] = [5, 19],
@@ -107,8 +113,10 @@ public sealed class EquipmentHandler(EquipmentState state)
         {
             (1, 1) => new(new SecsMessage(1, 2, false) { Name = "OnLineData", SecsItem = L(A(EquipmentInfo.ModelName), A(EquipmentInfo.SoftwareRevision)) }, null, "S1F2"),
             (1, 3) => new(StatusData(primary), null, "S1F4"),
+            (1, 11) => VariableNames(primary),
             (1, 13) => EstablishCommunication(),
             (1, 17) => RequestOnline(),
+            (2, 23) => InitializeTrace(primary),
             (2, 33) => DefineReports(primary),
             (2, 35) => LinkEvents(primary),
             (2, 37) => EnableEvents(primary),
@@ -128,6 +136,52 @@ public sealed class EquipmentHandler(EquipmentState state)
             }, null, $"S7F20 {State.Recipes.Count} recipes"),
             _ => ProcessProgram(primary),
         };
+    }
+
+    /// <summary>S1F11 &lt;L SVID...&gt; → S1F12 &lt;L &lt;L SVID SVNAME UNITS&gt;...&gt;；空清單代表全部感測訊號。host 由此得知每個 SVID 是哪個感測器。</summary>
+    private HandlerResult VariableNames(SecsMessage message)
+    {
+        var requested = message.SecsItem is { Format: SecsFormat.List, Count: > 0 } list
+            ? list.Items.Select(item => item.FirstValue<uint>()).ToArray()
+            : State.SensorNames.Select((_, i) => Svid.SensorBase + (uint)i).ToArray();
+        return new(new SecsMessage(1, 12, false)
+        {
+            Name = "StatusVariableNamelistReply",
+            SecsItem = L(requested.Select(svid => L(U4(svid), A(svid >= Svid.SensorBase && svid - Svid.SensorBase < State.SensorNames.Count
+                ? State.SensorNames[(int)(svid - Svid.SensorBase)] : ""), A("")))),
+        }, null, $"S1F12 {requested.Length} variables");
+    }
+
+    /// <summary>
+    /// S2F23 &lt;L TRID DSPER TOTSMP REPGSZ &lt;L SVID...&gt;&gt; → S2F24 TIAACK。
+    /// 0 接受、2 不能再加 trace、3 週期不支援、4 SVID 不存在、5 REPGSZ 不合法。TOTSMP=0 終止這個 TRID；同一個 TRID 重送會取代舊的。
+    /// DSPER 用 8 字元 hhmmsscc。模擬機台只在晶圓加工時取樣，週期以製程時間計算（和重播倍率無關）。
+    /// </summary>
+    private HandlerResult InitializeTrace(SecsMessage message)
+    {
+        HandlerResult Reject(byte code, string reason) => Ack(2, 24, "TraceInitializeAcknowledge", code, $"S2F24 TIAACK={code} {reason}");
+        if (message.SecsItem is not { Format: SecsFormat.List, Count: 5 } body || body[0].Format != SecsFormat.ASCII
+            || body[1].Format != SecsFormat.ASCII || body[2].Format != SecsFormat.U4 || body[3].Format != SecsFormat.U4 || body[4].Format != SecsFormat.List)
+            return Reject(3, "invalid format");
+        var (id, total, group) = (body[0].GetString(), body[2].FirstValue<uint>(), body[3].FirstValue<uint>());
+        if (total == 0)
+        {
+            State.Traces.Remove(id);
+            return Reject(global::Eap.Contracts.Ack.Accepted, $"terminated {id}");
+        }
+        var period = TracePeriod.Parse(body[1].GetString());
+        var multiple = State.TracePeriodS > 0 && period is { } p ? p / State.TracePeriodS : 0;
+        var svids = body[4].Items.Select(item => item.FirstValue<uint>()).ToArray();
+        if (svids.Length == 0 || svids.FirstOrDefault(svid => !State.TraceVariables.Contains(svid)) is var unknown and not 0)
+            return Reject(4, "unknown SVID");
+        if (multiple < 1 - 1e-6 || Math.Abs(multiple - Math.Round(multiple)) > 1e-6)
+            return Reject(3, $"period must be a multiple of {State.TracePeriodS} s");
+        if (group is 0 or > 100 || group > total)
+            return Reject(5, "REPGSZ must be 1 to 100");
+        if (!State.Traces.ContainsKey(id) && State.Traces.Count >= 4)
+            return Reject(2, "at most 4 traces");
+        State.Traces[id] = new TraceRequest(id, period!.Value, total, group, svids);
+        return Reject(global::Eap.Contracts.Ack.Accepted, $"trace {id} {svids.Length} SVIDs every {period} s");
     }
 
     private HandlerResult EstablishCommunication()

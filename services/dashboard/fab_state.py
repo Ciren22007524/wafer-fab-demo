@@ -310,10 +310,10 @@ class JsonlTail:
 class AmqpSubscriber:
     """為即時畫面訂閱事件與心跳，重連時重新建立 exclusive queue。"""
 
-    def __init__(self, state, url, name="dashboard"):
+    def __init__(self, state, url, name="dashboard", exchanges=(fabbus.EVENTS, fabbus.STATUS)):
         self.state = state
         self.consumer = fabbus.Consumer(url, name, self._on_message,
-                                        bindings=[(fabbus.EVENTS, "#"), (fabbus.STATUS, "#")], log=lambda *_: None)
+                                        bindings=[(exchange, "#") for exchange in exchanges], log=lambda *_: None)
         self.consumer.start()
 
     def _on_message(self, message):

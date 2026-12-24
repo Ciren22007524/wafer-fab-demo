@@ -120,3 +120,24 @@ def test_config_is_validated():
         ThreadConfig("X", target=500, lsl=520, usl=480, nominal=50, gain=10, min_input=46, max_input=54)
     with pytest.raises(ValueError):
         ThreadConfig("X", target=500, lsl=480, usl=520, nominal=60, gain=10, min_input=46, max_input=54)
+
+
+def bosch(n, value, etch_time, lot):
+    return {**metrology(n, value, etch_time, ppid="BOSCH-DSIE", lot=lot), "unit": "um"}
+
+
+def test_per_wafer_recipe_adjusts_the_next_wafer_and_restarts_each_lot():
+    engine = R2rEngine()
+    response, _ = engine.recommend("BOSCH-L01", EQ, "BOSCH-DSIE")
+    assert response["parameters"] == {"PM1.EtchTimeS": 600}
+    [update] = engine.handle(bosch(1, 43.8, 600, "BOSCH-L01"))
+    assert update["nextEtchTimeS"] > 600
+    assert engine.adjustment(update) == {"lotId": "BOSCH-L01", "parameters": {"PM1.EtchTimeS": update["nextEtchTimeS"]}}
+    response, _ = engine.recommend("BOSCH-L02", EQ, "BOSCH-DSIE")
+    assert response["parameters"] == {"PM1.EtchTimeS": 600}
+
+
+def test_lot_level_recipe_is_not_adjusted_during_the_lot():
+    engine = R2rEngine()
+    [update] = engine.handle(metrology(1, 490))
+    assert engine.adjustment(update) is None

@@ -73,7 +73,8 @@ internal sealed class RpcClient(Uri uri)
 }
 
 internal sealed class RpcServer(Uri uri, string queue, IReadOnlySet<string> callers,
-    Func<string, JsonElement, CancellationToken, Task<RpcResult>> handle, Action<string> log)
+    Func<string, JsonElement, CancellationToken, Task<RpcResult>> handle, Action<string> log,
+    Func<string, string, bool>? allowed = null)
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private const int Capacity = 1000;
@@ -151,6 +152,8 @@ internal sealed class RpcServer(Uri uri, string queue, IReadOnlySet<string> call
         try
         {
             var request = JsonSerializer.Deserialize<Request>(body.Span, Json);
+            if (allowed is not null && request?.Operation is { } operation && !allowed(user, operation))
+                return Encode(id, RpcResult.Failure("forbidden", $"{user} {operation}"));
             reply = request is { Operation.Length: > 0, Args.ValueKind: JsonValueKind.Object } && request.CommandId == id
                 ? await handle(request.Operation, request.Args, cancellation)
                 : RpcResult.Failure("invalid_request");

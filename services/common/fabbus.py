@@ -33,6 +33,7 @@ import pika
 import pika.exceptions
 
 EVENTS = "fab.events"
+TRACE = "fab.trace"
 LOT_SIGNALS = "mes.requests"
 RPC = "fab.rpc"
 STATUS = "fab.status"

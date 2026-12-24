@@ -24,6 +24,9 @@ public static class Routes
         new("1200-OVER-ETCH", "ETCH-DEMO-01", "ET-DEMO-B"),
     ]);
 
+    /// <summary>重播 BOSCH 資料的矽深蝕刻，只有一站。</summary>
+    public static readonly Route BoschEtch = new("BOSCH-ETCH", [new("DEEP-SI-ETCH", "ETCH-DEMO-01", "BOSCH-DSIE")]);
+
     public static readonly Route[] QualificationRoutes =
     [
         new("QUAL-ETCH-A", [EtchDemo.Steps[0]]),
@@ -31,7 +34,7 @@ public static class Routes
     ];
 
     public static readonly IReadOnlyDictionary<string, Route> All =
-        QualificationRoutes.Prepend(EtchDemo).ToDictionary(route => route.RouteId);
+        QualificationRoutes.Prepend(BoschEtch).Prepend(EtchDemo).ToDictionary(route => route.RouteId);
 }
 
 /// <summary>

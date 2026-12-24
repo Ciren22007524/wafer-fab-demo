@@ -36,16 +36,16 @@ DEMO_PASSWORDS = {
 }
 
 # 只看的帳號（儀表板、MCP）：伺服器命名的 exclusive queue（amq.gen-…）綁到 fab.events、fab.status
-VIEWER = {"configure": r"^amq\.gen-.*", "write": r"^amq\.gen-.*", "read": r"^(amq\.gen-.*|fab\.events|fab\.status)$"}
+VIEWER = {"configure": r"^amq\.gen-.*", "write": r"^amq\.gen-.*", "read": r"^(amq\.gen-.*|fab\.events|fab\.status|fab\.trace)$"}
 
 # 一般權限：configure／write／read 是對 exchange、queue 名稱的正規表示式。
 # 發布要 exchange 的 write；consume 要 queue 的 read；RPC 回覆經預設 exchange（amq.default），要它的 write。
 PERMISSIONS = {
     "fab-admin": {"configure": ".*", "write": ".*", "read": ".*"},
-    "eap": {"configure": "^$", "write": r"^(fab\.events|fab\.status|amq\.default)$", "read": r"^eap\..*\.commands$"},
+    "eap": {"configure": "^$", "write": r"^(fab\.events|fab\.trace|fab\.status|amq\.default)$", "read": r"^eap\..*\.commands$"},
     "fdc": {"configure": "^$", "write": r"^(fab\.events|fab\.status|mes\.requests)$", "read": r"^fdc\..*"},
     "yield": {"configure": "^$", "write": r"^(fab\.events|fab\.status|mes\.requests)$", "read": r"^yield\..*"},
-    "r2r": {"configure": "^$", "write": r"^(fab\.events|fab\.status|mes\.requests|amq\.default)$", "read": r"^r2r\..*"},
+    "r2r": {"configure": "^$", "write": r"^(fab\.events|fab\.status|mes\.requests|fab\.rpc|amq\.default)$", "read": r"^r2r\..*"},
     "mes": {"configure": "^$", "write": r"^(fab\.status|fab\.rpc|amq\.default)$", "read": r"^mes\..*"},
     "dispatch": {"configure": "^$", "write": r"^(fab\.events|fab\.status|fab\.rpc)$", "read": "^$"},
     "dashboard": VIEWER,
@@ -68,14 +68,15 @@ def own(source):
 
 
 TOPIC_PERMISSIONS = {
-    "eap": own("eap"),
+    "eap": {**own("eap"), "fab.trace": {"write": r"^eap\.", "read": NOTHING}},
     "fdc": {**own("fdc"), "mes.requests": {"write": r"^lot-signal\.fdc$", "read": NOTHING}},
     "yield": {**own("yield"), "mes.requests": {"write": r"^lot-signal\.yield$", "read": NOTHING}},
-    "r2r": {**own("r2r"), "mes.requests": {"write": r"^lot-signal\.r2r$", "read": NOTHING}},
+    "r2r": {**own("r2r"), "mes.requests": {"write": r"^lot-signal\.r2r$", "read": NOTHING},
+            "fab.rpc": {"write": r"^eap\..*\.commands$", "read": NOTHING}},
     "mes": {"fab.status": {"write": r"^mes(\.[^.]+)?$", "read": NOTHING},
             "fab.rpc": {"write": r"^(eap\..*\.commands|r2r\.rpc)$", "read": NOTHING}},
     "dispatch": {**own("dispatch"), "fab.rpc": {"write": r"^(mes\.rpc|r2r\.rpc)$", "read": NOTHING}},
-    "dashboard": {"fab.events": {"write": NOTHING, "read": ANY}, "fab.status": {"write": NOTHING, "read": ANY}},
+    "dashboard": {"fab.events": {"write": NOTHING, "read": ANY}, "fab.trace": {"write": NOTHING, "read": ANY}, "fab.status": {"write": NOTHING, "read": ANY}},
     "mcp": {"fab.events": {"write": NOTHING, "read": ANY}, "fab.status": {"write": NOTHING, "read": ANY}},
     "launcher": {"fab.status": {"write": NOTHING, "read": ANY}},
 }
@@ -86,6 +87,8 @@ EXCHANGES = [
     # ① 事件：routing key {source}.{area}.{equipmentId}；沒有任何 queue 收的訊息轉到 fab.unrouted
     ("fab.events", "topic", {"alternate-exchange": "fab.unrouted"}),
     ("fab.unrouted", "fanout", {}),
+    # 感測訊號（資料量大，和事件分開）：routing key eap.{area}.{equipmentId}
+    ("fab.trace", "topic", {}),
     # ② 送給 MES 的批次訊號：routing key lot-signal.{source}
     ("mes.requests", "topic", {}),
     # ③ RPC 請求：routing key = 目標 queue 名稱
@@ -120,6 +123,10 @@ QUEUES = [
     consumer_queue("yield.eap-events", "fab.events", ["eap.#"]),
     consumer_queue("r2r.eap-events", "fab.events", ["eap.#"]),
     consumer_queue("mes.eap-events", "fab.events", ["eap.#"]),
+    # FDC 的感測訊號：只留最近 2 萬則（約 150 片），FDC 停很久時丟最舊的，不讓磁碟滿
+    {"name": "fdc.trace", "arguments": {"x-queue-type": "quorum", "x-delivery-limit": DELIVERY_LIMIT, "x-max-length": 20_000,
+                                        "x-overflow": "drop-head", "x-single-active-consumer": True},
+     "bindings": [("fab.trace", "eap.#")], "dead_letter": False},
     # ② 所有來源的批次訊號進同一個 queue
     consumer_queue("mes.lot-signals", "mes.requests", ["lot-signal.*"]),
     # ③ RPC
@@ -136,7 +143,7 @@ QUEUES = [
 
 def password_hash(user, password):
     """RabbitMQ 的 rabbit_password_hashing_sha256：base64(salt + sha256(salt + password))，salt 4 bytes。"""
-    salt = hashlib.sha256(f"wafer-fab-demo:{user}".encode()).digest()[:4]
+    salt = hashlib.sha256(f"etch-eap-ees-demo:{user}".encode()).digest()[:4]
     return base64.b64encode(salt + hashlib.sha256(salt + password.encode()).digest()).decode()
 
 

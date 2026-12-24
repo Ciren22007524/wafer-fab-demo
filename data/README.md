@@ -36,3 +36,10 @@
 - 下載三個檔案放成 `data/lam/MACHINE_Data.mat`、`data/lam/RFM_DATA.mat`、`data/lam/OES_DATA.mat`。
   只有 `MACHINE_Data.mat` 也能跑，其他兩種感測器會略過。
 - 給 `services/fdc/lam_etch.py` 驗證多變量 FDC 用。
+
+## BOSCH 矽深蝕刻資料（`bosch/`）
+
+- 內容：10 批 96 片 200 mm 晶圓的蝕刻過程，每 0.2 秒一點，31 個每批都有的機台參數，以及 88 片的 89 點蝕刻深度。
+- 來源：Zenodo 上的「A Multi-Model Dataset for BOSCH Plasma-Etching」（doi.org/10.5281/zenodo.17122442），CC BY 4.0。
+- `scripts/etch.py` 第一次啟動會自動下載（約 9 MB）並轉檔，也可以單獨執行 `python services/fdc/bosch_data.py`。
+  光譜檔（每天約 830 MB）沒有用到，不下載。

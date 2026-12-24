@@ -38,6 +38,11 @@ public sealed class Wafer
     /// <summary>E90 加工狀態：放進 chamber 時 IN_PROCESS，加工時間到 PROCESSED。</summary>
     public SubstrateProcessingState ProcessingState { get; set; } = SubstrateProcessingState.NeedsProcessing;
 
+    /// <summary>重播感測訊號時：已播到第幾個取樣點、這片用的蝕刻時間與故障（進 chamber 時決定）。</summary>
+    public int Sample { get; set; }
+    public double? EtchTimeS { get; set; }
+    public string? TraceFault { get; set; }
+
     /// <summary>展示用：這片會在晶圓圖上留下的缺陷形狀（Edge-Ring、Scratch），null 為正常。</summary>
     public string? Pattern { get; set; }
 
@@ -68,12 +73,20 @@ public sealed class EtchRun
     public required string LotId { get; init; }
     public required IReadOnlyList<Wafer> Wafers { get; init; }
     public int Tick { get; private set; }
+    /// <summary>可用的 chamber；重播 BOSCH 資料時只有一個。</summary>
+    public IReadOnlyList<string> ActiveChambers { get; init; } = Chambers;
+    /// <summary>一片放回 FOUP 後，等幾個 tick 才拿下一片。</summary>
+    public int GapTicks { get; init; }
+    /// <summary>true 時不再從 FOUP 拿新片，已在機台內的晶圓照常做完、放回（host PAUSE）。</summary>
+    public bool HoldNewWafers { get; set; }
+    private int gapLeft;
     /// <summary>目前只有 "jam"（手臂拿著晶圓停住不動）；null 表示正常。</summary>
     public string? Fault { get; set; }
 
     /// <param name="waferIds">依 slot 順序排列的片號（1–25 片）；未指定時為 {lotId}-01..03。</param>
     /// <param name="slots">每片所在的 slot（由 load port 掃描的 slot map 決定）；未指定時為 1..N。</param>
-    public static EtchRun Create(string lotId, double now, IReadOnlyList<string>? waferIds = null, IReadOnlyList<int>? slots = null)
+    public static EtchRun Create(string lotId, double now, IReadOnlyList<string>? waferIds = null, IReadOnlyList<int>? slots = null,
+        IReadOnlyList<string>? chambers = null, int gapTicks = 0)
     {
         waferIds ??= Enumerable.Range(1, 3).Select(n => $"{lotId}-{n:00}").ToArray();
         if (waferIds.Count is 0 or > FoupSlots)
@@ -84,6 +97,8 @@ public sealed class EtchRun
         return new()
         {
             LotId = lotId,
+            ActiveChambers = chambers ?? Chambers,
+            GapTicks = gapTicks,
             Wafers = waferIds.Select((id, index) => new Wafer { Id = id, Slot = slots[index], Since = now }).ToArray(),
         };
     }
@@ -114,6 +129,8 @@ public sealed class EtchRun
             }
         }
 
+        if (gapLeft > 0)
+            gapLeft--;
         // 2. 手臂動作（卡住時不動）。
         if (!Jammed && NextRobotMove() is var (wafer, from, to, stage))
         {
@@ -121,6 +138,8 @@ public sealed class EtchRun
             moves.Add(new(wafer.Id, wafer.Slot, to, Arrived: true));
             wafer.Stage = stage;
             wafer.Since = now;
+            if (stage == WaferStage.Returned)
+                gapLeft = GapTicks;
             if (stage == WaferStage.InChamber)
             {
                 wafer.TicksLeft = ProcessTicks;
@@ -140,7 +159,9 @@ public sealed class EtchRun
         if (Wafers.FirstOrDefault(w => w is { Stage: WaferStage.InChamber, TicksLeft: 0 }) is { } finished)
             return (finished, finished.Chamber!, Robot, WaferStage.ToCarrier);
 
-        var free = Chambers.FirstOrDefault(c => !Wafers.Any(w => w.Chamber == c && w.Stage is WaferStage.ToChamber or WaferStage.InChamber));
+        if (HoldNewWafers || gapLeft > 0)
+            return null;
+        var free = ActiveChambers.FirstOrDefault(c => !Wafers.Any(w => w.Chamber == c && w.Stage is WaferStage.ToChamber or WaferStage.InChamber));
         if (free is not null && Wafers.FirstOrDefault(w => w.Stage == WaferStage.InCarrier) is { } next)
         {
             next.Chamber = free;

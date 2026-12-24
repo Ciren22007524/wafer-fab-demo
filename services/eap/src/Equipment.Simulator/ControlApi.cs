@@ -59,6 +59,7 @@ public static class ControlApi
                     {
                         id = w.Id, slot = w.Slot, stage = w.Stage.ToString(), chamber = w.Chamber,
                         locationState = EapEvent.Name(w.LocationState), processingState = EapEvent.Name(w.ProcessingState),
+                        etchTimeS = w.EtchTimeS, sample = w.Sample,
                     }).ToArray(),
                 });
         });
@@ -109,8 +110,14 @@ public static class ControlApi
         app.MapPost("/faults", async (FaultRequest request) =>
         {
             var type = request.Type;
+            if (server.Process.Replay is not null && type is not ("disconnect" or "clear") && !BoschReplay.Faults.ContainsKey(type ?? ""))
+                return Results.Json(new { error = "unknown_fault", allowed = BoschReplay.Faults.Keys.Concat(["disconnect", "clear"]) },
+                    statusCode: StatusCodes.Status400BadRequest);
             switch (type)
             {
+                case not null when server.Process.Replay is not null && BoschReplay.Faults.ContainsKey(type):
+                    server.Process.Fault = type;
+                    break;
                 case "jam" or "measurement" or "drift" or "focus-ring" or "etch-rate":
                     server.Process.Fault = type;
                     break;

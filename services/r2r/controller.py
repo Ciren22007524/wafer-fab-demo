@@ -39,6 +39,10 @@ class ThreadConfig:
     parameter: str = "etchDepth"
     unit: str = "nm"
     input_name: str = "EtchTimeS"
+    digits: int = 1  # 畫面上「沒有 R2R」估計值的小數位數
+    # True：每量完一片就調整同一批的下一片（EAP 送 S2F41），而且每批從標稱時間重新開始
+    per_wafer: bool = False
+    chambers: tuple | None = None  # 只控制這些 chamber；None 是機台的全部 chamber
 
     def __post_init__(self):
         if not (self.lsl < self.target < self.usl):
@@ -62,6 +66,10 @@ class ThreadConfig:
 # 調整範圍 ±8%（46–54 秒），比機台接受的 ±10% 窄。過蝕刻（ET-DEMO-B）不受控。
 DEMO_THREADS = {
     "ET-DEMO-A": ThreadConfig("ET-DEMO-A", target=500, lsl=480, usl=520, nominal=50, gain=10, min_input=46, max_input=54),
+    # BOSCH 矽深蝕刻：目標取各批第一片的平均深度 44.2 µm，標稱 600 秒（100 個循環 × 6 秒）。
+    # 規格 ±1.5 µm 是展示設定，資料集沒有給規格。每批前都清洗過 chamber，所以每批重新估計。
+    "BOSCH-DSIE": ThreadConfig("BOSCH-DSIE", target=44.2, lsl=42.7, usl=45.7, nominal=600, gain=44.2 / 600,
+                               min_input=546, max_input=654, weight=0.5, unit="um", digits=3, per_wafer=True, chambers=("PM1",)),
 }
 DEMO_CHAMBERS = {"ETCH-DEMO-01": ("PM1", "PM2")}
 HISTORY_KEPT = 200
@@ -78,6 +86,7 @@ class ThreadState:
     last_input: float | None = None
     updated_at: str | None = None
     reset_at: str | None = None
+    lot_id: str | None = None
 
     @property
     def key(self):
@@ -165,6 +174,7 @@ class R2rEngine:
             return []
         config = self.threads[ppid]
         state = self.state(equipment_id, chamber, ppid)
+        self._start_lot(state, event.get("lotId"))
         base = self._base(event, config, state)
         if not config.plausible(value):
             self.counts["rejected"] += 1
@@ -180,7 +190,7 @@ class R2rEngine:
         update = {
             **base, "kind": "R2R_UPDATE", "severity": "INFO",
             "bias": round(state.bias, 3),
-            "openLoopValue": round(value - config.gain * (etch_time - config.nominal), 1),
+            "openLoopValue": round(value - config.gain * (etch_time - config.nominal), config.digits),
             "nextEtchTimeS": next_input, "saturated": saturated, "n": state.count,
         }
         self.history.append(update)
@@ -199,6 +209,19 @@ class R2rEngine:
             out.append(alarm)
         self.save()
         return out
+
+    def _start_lot(self, state, lot_id):
+        """per_wafer：換批時偏差回到初始值，這一批從標稱時間開始。"""
+        config = self.threads[state.ppid]
+        if config.per_wafer and lot_id and state.lot_id != lot_id:
+            state.lot_id, state.bias, state.count = lot_id, config.initial_bias, 0
+
+    def adjustment(self, update):
+        """per_wafer 的配方：R2R_UPDATE 之後要送給機台的參數；其他配方為 None（等下一批 track-in 才調整）。"""
+        config = self.threads.get(update.get("ppid"))
+        if update.get("kind") != "R2R_UPDATE" or config is None or not config.per_wafer or not update.get("lotId"):
+            return None
+        return {"lotId": update["lotId"], "parameters": {f"{update['chamber']}.{config.input_name}": update["nextEtchTimeS"]}}
 
     def _base(self, event, config, state):
         return {
@@ -223,8 +246,9 @@ class R2rEngine:
         self.counts["recommendations"] += 1
         config = self.threads[ppid]
         events = []
-        for chamber in self.chambers[equipment_id]:
+        for chamber in config.chambers or self.chambers[equipment_id]:
             state = self.state(equipment_id, chamber, ppid)
+            self._start_lot(state, lot_id)
             value, saturated = self.recommendation(state)
             response["parameters"][f"{chamber}.{config.input_name}"] = value
             response["threads"].append({"chamber": chamber, "etchTimeS": value, "bias": round(state.bias, 3),
@@ -245,7 +269,8 @@ class R2rEngine:
 
     def reset(self, equipment_id, chamber, ppid=None, reason=None):
         """重設控制器（例如 PM 清潔後）：偏差回到初始值，下一批用標稱蝕刻時間。回傳 (重設的 thread, 事件)。"""
-        targets = [ppid] if ppid else list(self.threads)
+        # per_wafer 的配方每批都會重新開始，不指定配方時不必重設
+        targets = [ppid] if ppid else [name for name, config in self.threads.items() if not config.per_wafer]
         reset, events = [], []
         for name in targets:
             if name not in self.threads:

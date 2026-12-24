@@ -35,7 +35,11 @@ await using IEventSink sink = options.Amqp is { } amqp
     ? new AmqpEventSink(new Uri(amqp), options.EquipmentId, sequencer.Epoch, log)
     : new LogEventSink(log);
 log.Event("eap.events", new() { ["epoch"] = sequencer.Epoch, ["amqp"] = options.Amqp is not null });
-var link = new EquipmentLink(options, log, sink, sequencer);
+// --trace：收集感測訊號（S2F23／S6F1），送 fab.trace。
+await using var traceSink = options.Amqp is { } traceUrl && args.Contains("--trace")
+    ? new AmqpEventSink(new Uri(traceUrl), options.EquipmentId, sequencer.Epoch, log, exchange: AmqpEventSink.TraceExchange) : null;
+var traces = traceSink is null ? null : new TraceCollector(options.EquipmentId, sequencer.Epoch, traceSink.Publish, log);
+var link = new EquipmentLink(options, log, sink, sequencer, traces);
 var substrates = new SubstrateTracker();
 link.EventReceived += substrates.Observe;
 var waferMaps = new WaferMapCollector(link, sink, sequencer, log, options.WaferMapDirectory, substrates);
@@ -46,8 +50,8 @@ RpcServer? rpcServer = null;
 if (options.Amqp is { } rpcUrl)
 {
     var handler = new EapRpc(commands);
-    rpcServer = new RpcServer(new Uri(rpcUrl), $"eap.{options.EquipmentId}.commands", new HashSet<string> { "mes" },
-        handler.HandleAsync, message => log.Event("eap.rpc", new() { ["detail"] = message }));
+    rpcServer = new RpcServer(new Uri(rpcUrl), $"eap.{options.EquipmentId}.commands", new HashSet<string> { "mes", "r2r" },
+        handler.HandleAsync, message => log.Event("eap.rpc", new() { ["detail"] = message }), EapRpc.Allowed);
     tasks.Add(rpcServer.RunAsync(cancellation.Token));
 }
 // 指令 HTTP：設定 EAP_SERVICE_TOKEN（至少 32 字元）才啟用；預設只綁 127.0.0.1:8085。

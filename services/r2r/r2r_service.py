@@ -6,13 +6,14 @@ import os
 import signal
 import sys
 import threading
+import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 import fabbus  # noqa: E402
-from controller import R2rEngine  # noqa: E402
+from controller import R2rEngine, utc_now  # noqa: E402
 
 DEFAULT_AREA = "etch"
 MAX_BODY = 64 * 1024
@@ -22,6 +23,7 @@ RPC_QUEUE = "r2r.rpc"
 RPC_CALLERS = ("mes", "dispatch")
 RPC_RECOMMEND = "recommendation.get"
 RPC_RESET = "thread.reset"
+RPC_ADJUST = "process.adjust-etch-time"  # EAP 的操作，只有 r2r 帳號能呼叫
 
 
 class R2rService:
@@ -37,6 +39,7 @@ class R2rService:
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
         self.areas = {}
         self.bus = fabbus.ServiceBus(amqp, "r2r", on_event=self.process, log=echo)
+        self.eap = fabbus.RpcClient(amqp, "r2r-eap", timeout=3, log=echo)
         self.rpc = fabbus.RpcServer(amqp, "r2r-rpc", RPC_QUEUE, self._rpc, callers=RPC_CALLERS, log=echo)
         self.http = ThreadingHTTPServer(http_address, self._handler())
         self.http.daemon_threads = True
@@ -47,6 +50,23 @@ class R2rService:
         with self.lock:
             out = self.engine.handle(event)
         self.publish(out)
+        for update in out:
+            self.adjust(update)
+
+    def adjust(self, update):
+        """加工中的批次：請 EAP 改下一片的蝕刻時間。失敗時下一片沿用目前的時間，量測後再算一次，所以不重試。"""
+        request = self.engine.adjustment(update)
+        if request is None:
+            return
+        try:
+            self.eap.call(f"eap.{update['equipmentId']}.commands", RPC_ADJUST, request)
+        except (fabbus.BusError, fabbus.pika.exceptions.AMQPError, OSError) as error:
+            detail = getattr(error, "detail", None)
+            if isinstance(detail, dict) and detail.get("hcack") == 2:
+                return  # 最後一片量完，沒有下一片了
+            self.publish([{**{k: update[k] for k in ("equipmentId", "chamber", "ppid", "lotId", "waferId", "parameter")},
+                           "r2rEventId": str(uuid.uuid4()), "detectedAt": utc_now(), "kind": "R2R_WARNING", "severity": "WARNING",
+                           "reason": f"etch time adjustment not applied: {error}"}])
 
     def publish(self, events):
         for out in events:
@@ -182,6 +202,7 @@ class R2rService:
         self.http.server_close()
         self.rpc.stop()
         self.bus.stop()
+        self.eap.close()
 
 
 HOLD_REASON = "R2R_OOS"

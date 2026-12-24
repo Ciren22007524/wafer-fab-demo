@@ -268,6 +268,13 @@ public sealed class EquipmentServer : IAsyncDisposable
         bool communicating;
         lock (State.Sync)
             communicating = State.Communicating && State.EnabledEvents.Count > 0;
+        // trace 是即時資料，斷線時不暫存（會把事件擠出 spool）；FDC 會看到缺點並標成無法判斷。
+        if (message is { S: 6, F: 1 } && (gem is null || !communicating))
+        {
+            log.Event("equipment.trace_dropped", new() { ["name"] = message.Name });
+            message.Dispose();
+            return true;
+        }
         if (gem is null || !communicating || (!requeue && SpooledCount > 0))
         {
             Spool(message, requeue);
@@ -285,6 +292,8 @@ public sealed class EquipmentServer : IAsyncDisposable
         catch (SecsException error)
         {
             log.Event("equipment.event_failed", new() { ["sxfy"] = SecsLog.Name(message), ["reason"] = error.Message });
+            if (message is { S: 6, F: 1 })
+                return true;
             Spool(message, requeue);
             return false;
         }

@@ -26,6 +26,15 @@ public static class Svid
     /// <summary>GEM Clock，格式 YYYYMMDDhhmmsscc（16 字元）。</summary>
     public const uint Clock = 1006;
 
+    // ---- 感測訊號 trace（S2F23／S6F1），只有重播 BOSCH 資料的機台才有 ----
+    /// <summary>chamber 裡正在加工的晶圓。</summary>
+    public const uint TraceWaferId = 1007;
+    /// <summary>這片從紀錄開始經過的秒數（F4）。</summary>
+    public const uint ProcessTime = 1008;
+    /// <summary>第 i 個感測器的 SVID 是 SensorBase + i，順序見機台的 S1F11／S1F12。</summary>
+    public const uint SensorBase = 3001;
+    public static readonly uint[] TraceContext = [LotId, TraceWaferId, ProcessTime];
+
     /// <summary>S1F3 帶空清單時回報的全部 SVID，順序固定。</summary>
     public static readonly uint[] All = [ControlState, ProcessState, CurrentPpid, ChuckTemperature, LotId];
 }
@@ -275,6 +284,8 @@ public static class Rcmd
     public const string Start = "START";
     public const string Pause = "PAUSE";
     public const string Resume = "RESUME";
+    /// <summary>自訂指令：批次加工中調整之後幾片的蝕刻時間（LOTID、{chamber}.EtchTimeS）。</summary>
+    public const string AdjustEtchTime = "ADJUST_ETCH_TIME";
 }
 
 /// <summary>S2F42 HCACK。</summary>

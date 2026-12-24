@@ -25,8 +25,9 @@ flowchart LR
 | Exchange | Routing key | 主要用途 |
 | --- | --- | --- |
 | `fab.events` | `{source}.{area}.{equipmentId}` | EAP 機台事件與下游分析結果。FDC、良率監控、R2R、MES 各自用獨立的 quorum queue 收 EAP 事件。 |
+| `fab.trace` | `eap.{area}.{equipmentId}` | 蝕刻站展示的感測訊號，和事件分開；FDC 從 `fdc.trace` 收，格式見 [trace-data.md](../contracts/trace-data.md)。 |
 | `mes.requests` | `lot-signal.{service}` | 將 FDC、良率或 R2R 的 hold 要求與履歷摘要送入 `mes.lot-signals`。 |
-| `fab.rpc` | 目標 queue | MES 呼叫 `eap.{equipmentId}.commands` 與 `r2r.rpc`，派工呼叫 `mes.rpc` 與 `r2r.rpc`。 |
+| `fab.rpc` | 目標 queue | MES 呼叫 `eap.{equipmentId}.commands` 與 `r2r.rpc`，派工呼叫 `mes.rpc` 與 `r2r.rpc`；R2R 只能呼叫 EAP 的 `process.adjust-etch-time`。 |
 | `fab.status` | 服務名或 `eap.{equipmentId}` | 啟動器及儀表板查看服務心跳。 |
 
 機台事件與批次訊號使用唯一 ID 去重。MES 先完成 SQLite 交易再回覆 broker，處理失敗的訊息依重試策略送到 dead-letter queue。RPC 用 direct reply-to，接收端檢查 broker 驗證過的 `user_id`，MES 的 outbox 重送時沿用 command ID。

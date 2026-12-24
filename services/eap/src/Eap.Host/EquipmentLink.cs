@@ -48,7 +48,8 @@ public sealed class HandshakeException(string message) : Exception(message);
 /// 連線中斷、心跳連續失敗或交握失敗時，丟棄整個 HSMS 連線，依指數退避等待後重建並重新交握。
 /// EAP 不做 FDC 判斷，只負責通訊與翻譯。
 /// </summary>
-public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? sink = null, EventSequencer? sequencer = null)
+public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? sink = null, EventSequencer? sequencer = null,
+    TraceCollector? traces = null)
 {
     private readonly IEventSink events = sink ?? new LogEventSink(log);
     private readonly EventSequencer sequence = sequencer ?? new EventSequencer();
@@ -168,6 +169,8 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
             lock (gate) current = gem;
             var status = await HandshakeAsync(cancellation);
             await ConfigureEventsAsync(cancellation);
+            if (traces is not null)
+                await traces.ConfigureAsync(SendAsync, cancellation);
             reached = true;
             lock (gate)
             {
@@ -339,6 +342,7 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
                     {
                         var translated = sequence.Publish(events, () =>
                             primary.S == 6 ? Translator.FromEventReport(primary, receivedAt) : Translator.FromAlarm(primary, receivedAt));
+                        traces?.OnEvent(translated);
                         try { EventReceived?.Invoke(translated); }
                         catch (Exception error) { log.Event("eap.event_handler_failed", new() { ["kind"] = translated.Kind, ["detail"] = error.Message }); }
                     }
@@ -351,6 +355,17 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
                     {
                         Name = primary.S == 6 ? "EventReportAcknowledge" : "AlarmReportAcknowledge", SecsItem = Item.B(ack),
                     };
+                }
+                else if ((primary.S, primary.F) is (6, 1) && traces is not null)
+                {
+                    byte ack = Ack.Accepted;
+                    try { traces.OnTrace(primary, receivedAt); }
+                    catch (Exception error) when (error is FormatException or IndexOutOfRangeException or InvalidOperationException)
+                    {
+                        ack = 1;
+                        log.Event("eap.trace_message_rejected", new() { ["detail"] = error.Message });
+                    }
+                    reply = new SecsMessage(6, 2, false) { Name = "TraceDataAcknowledge", SecsItem = Item.B(ack) };
                 }
                 else
                 {
