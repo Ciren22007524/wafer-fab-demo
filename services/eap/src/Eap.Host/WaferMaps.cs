@@ -84,7 +84,7 @@ public sealed class WaferMapCollector
             var map = lines.Select(line => line.Select(bin => empty.Contains(bin) ? 0 : good.Contains(bin) ? 1 : 2).ToArray()).ToArray();
             var defects = map.Sum(row => row.Count(v => v == 2));
             var receivedAt = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
-            var collected = new CollectedWaferMap(waferId, lotId, EquipmentInfo.EquipmentId, substrates?.Get(waferId)?.Chamber,
+            var collected = new CollectedWaferMap(waferId, lotId, link.EquipmentId, substrates?.Get(waferId)?.Chamber,
                 rows, columns, lines, map, defects, receivedAt);
             lock (gate)
             {
@@ -98,7 +98,7 @@ public sealed class WaferMapCollector
             if (outputDirectory is not null)
                 await File.WriteAllTextAsync(Path.Combine(outputDirectory, $"{Safe(waferId)}.json"),
                     JsonSerializer.Serialize(collected, EapEvent.Json));
-            sequence.Publish(events, () => sequence.Next(EquipmentInfo.EquipmentId, EventKind.WaferMap, DateTimeOffset.UtcNow) with
+            sequence.Publish(events, () => sequence.Next(link.EquipmentId, EventKind.WaferMap, DateTimeOffset.UtcNow) with
             {
                 WaferId = waferId, LotId = lotId, Location = collected.Chamber, WaferMap = lines, DefectDies = defects,
                 Secs = new SecsRef(12, 16),

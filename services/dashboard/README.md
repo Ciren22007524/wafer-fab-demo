@@ -15,7 +15,7 @@ poetry run python scripts/fab.py --fresh
 
 ```text
 啟動
-  ✓ broker       1.7 s  mqtt://127.0.0.1:1883
+  ✓ rabbitmq             amqp://127.0.0.1:5672
   ✓ equipment    1.8 s  http://127.0.0.1:8084/state
   ✓ eap          3.8 s  http://127.0.0.1:8085/health
   ✓ fdc          2.8 s
@@ -39,9 +39,8 @@ poetry run python scripts/fab.py --fresh
 
 launcher 做的事：
 
-- **依序、等就緒**：HTTP 服務看 health（EAP 還要已經和機台完成 HSMS 交握），FDC、良率監控、R2R 看 MQTT 上 retained 的
-  `ONLINE`。R2R 在 MES 之前啟動，MES 帶 `--r2r-url`。任何一個沒起來就印出它 log 的最後幾行、全部停掉。
-- **開始前檢查連接埠**：1883、5000、8084、8085、8086、8087、8088、8501 被占用就不啟動（通常是上次的服務還在）。
+- **依序、等就緒**：HTTP 服務看 health（EAP 還要已經和機台完成 HSMS 交握），FDC、良率監控與 R2R 看 RabbitMQ 的心跳。R2R 在 MES 之前啟動，MES 帶 `--r2r`。任何一個沒起來就印出它 log 的最後幾行、全部停掉。
+- **開始前檢查連接埠**：5672、5000、8084、8085、8086、8087、8088、8501 被占用就不啟動（通常是上次的服務還在）。
 - **停止**：Ctrl+C 依相反順序送 Ctrl+Break，讓服務正常結束（MES 關資料庫、FDC／良率監控發布 `OFFLINE`），
   5 秒沒結束才強制結束。
 - **不留孤兒行程（Windows）**：launcher 把自己放進 job object（`KILL_ON_JOB_CLOSE`），之後啟動的服務都在同一個 job 裡，
@@ -62,7 +61,8 @@ launcher 做的事：
 5. **R2R**：每個 chamber 一張蝕刻深度圖：實際深度（有 R2R）與換算的「無 R2R」估計各一條線，超規的片用不同形狀標出，
    灰色線是目標與規格、虛線是控制器重設（PM 清潔）；下方是每片用的蝕刻時間，可展開最近幾次 track-in 的建議參數。
 6. **派工**：自動派工開關、規則、PM 倒數；這台機台的排隊表（順位、優先順序、交期、CR、原因，hold 中的列在後面）與最近的派工。
-7. **批次與 hold**（MES）：每筆未解除的 hold 可以填處置說明、按「解除」；批次履歷可展開。
+7. **異常處置工作台**（MES）：依觸發時間排出待處置的 hold、批號、觸發站點及留置時間。選一筆可查觸發說明與批次履歷，
+   填人員帳號及處置原因後可「留置待查」或「確認放行」。在「批次追溯」可查留置和放行紀錄。
 8. **FDC／良率／R2R 警報**與機台事件（製程狀態、警報、配方與載具檢查）。
 
 左邊的操作：
@@ -80,9 +80,9 @@ launcher 做的事：
 | --- | --- |
 | 機台、load port | 模擬機台 `GET /state`（展示用的控制介面） |
 | 批次、hold、履歷 | MES API（Bearer token） |
-| R2R 深度圖、蝕刻時間、建議 | 訂閱 MQTT 的 R2R 事件（`R2R_UPDATE`、`R2R_RECOMMENDATION`、`R2R_RESET`…） |
-| 管制圖、晶圓圖、警報、機台事件 | 訂閱 MQTT `fab/#`（固定 client id、`clean_session=False`、依 ID 去重） |
-| 晶圓圖的形狀與信心 | 良率監控的分類紀錄 `output/fab/yield-events.jsonl`（`WAFER_CLASSIFIED` 不發布到 MQTT） |
+| R2R 深度圖、蝕刻時間、建議 | 訂閱 RabbitMQ 的 R2R 事件（`R2R_UPDATE`、`R2R_RECOMMENDATION`、`R2R_RESET`…） |
+| 管制圖、晶圓圖、警報、機台事件 | 訂閱 RabbitMQ `fab.events` 與 `fab.status`（exclusive queue、依 ID 去重） |
+| 晶圓圖的形狀與信心 | 良率監控的分類紀錄 `output/fab/yield-events.jsonl`（`WAFER_CLASSIFIED` 只寫入 JSONL） |
 
 儀表板只顯示、不判斷：管制界限取自 FDC 事件裡的 `limits`，形狀取自良率監控的分類結果，
 不自己重算，畫面才不會和真正下判斷的服務不一致。代價是 FDC 只在判異時帶界限，所以第一次判異之前管制圖上沒有界限線。
@@ -118,4 +118,62 @@ poetry run pytest services/dashboard/tests
 - 操作：新批次建立 → 放 FOUP → track-in、下一站先取下 FOUP、不能開工的情況（批次不是 WAITING、有 hold、機台忙）不會 track-in、
   逾時、未知故障不呼叫機台、PM 清潔先清 chamber 再重設 R2R、建立批次帶優先順序與交期、派工設定。
 
-launcher 與畫面本身沒有自動化測試，以上面的實測驗證。
+CI 會啟動整廠服務，使用儀表板相同的 HTTP 操作驗證「開工 → FDC hold → PAUSE → 留置待查 → 解除 hold → RESUME」。
+另一個情境驗證主機台 PM 時，第二台能接續同批的下一站，且派工事件包含 APS 影子結果。
+
+```sh
+poetry run python scripts/smoke_fab.py
+poetry run python scripts/smoke_fab.py --dual-tools --aps-shadow
+```
+
+第二條命令需要 APS 依賴。兩個情境都使用暫存 MES 資料庫和服務紀錄。
+
+### 批次追溯
+
+在「批次追溯」輸入批號後查詢，依時間順序合併 MES 履歷與派工 JSONL。時間軸可看到加工站點、
+實際機台與配方、FDC／R2R 訊號、hold 與解除、改派時其他機台的 PM 狀態。CI 使用
+`LOT-E2E-DUAL` 驗證「第一台主蝕刻 → 第一台進入 PM → 第二台過蝕刻」。若要在儀表板操作同一情境，
+用 `poetry run python scripts/fab.py --dual-tools --dispatch --pm-every 1 --pm-seconds 30 --output-dir output/trace-demo`
+啟動一個新的展示目錄，送出一批，待批次過站後查詢該批號。
+
+MES 履歷保存在 SQLite。launcher 會將派工紀錄保存為 `dispatch-events.jsonl`，服務重啟後仍可查詢。
+單獨啟動派工服務時，若省略 `--log`，查詢使用記憶體的最近 50 筆事件。舊版 MES 履歷沒有
+結構化資料時，時間軸會由現有的開工與過站說明解析已記下的機台或配方。
+
+### Q-time 站間倒數
+
+launcher 加 `--q-time-seconds 120` 可讓批次在前一站完成後有 120 秒開始下一站。
+派工表顯示剩餘時間、逾時和已放行狀態。剩餘 60 秒內會優先派工；逾時由 MES 建立 hold，
+時窗與 hold／release 都會顯示在批次追溯。
+
+```sh
+poetry run python scripts/smoke_fab.py --dual-tools --aps-shadow --q-time
+```
+
+驗收會建立一批逾時 hold 的批次，驗證另一批快到限時能優先改派到第二台完成，再驗證工程師可放行逾時批次。
+
+
+### 設備維修履歷
+
+展開「設備維修履歷」即可按機台、腔體和 UTC 完成日期查詢工單、處置、零件和結果。
+在「異常處置工作台」選取 FDC hold，可展開同腔體在異常前完成的最近五筆維修，以及這批次在同腔體的 FDC 警報和警告。
+模擬設備可透過 [維修回報](../../contracts/eap-events.md#設備維修紀錄) 上傳，單機整廠驗收會送出兩個腔體的紀錄，
+重送其中一筆，再觸發實際 FDC hold 驗證查詢。
+
+
+### 設備驗證與復機
+
+在「設備驗證與復機」選擇維修工單，填登錄人員，將設備登錄待驗證。
+作業員填入驗證批號、測試 FOUP、片數及配方，再按「手動開工驗證批」。
+加工完成後填量測值、上下限、單位及說明。結果失敗時可人工安排新一批。結果通過後，
+由簽核人員填寫復機依據，設備即可恢復生產派工。展示版以 MES 服務 token 保護 API，工單留存填寫的人員 ID。
+
+作業員也可勾選「自動派送並回填粒子量測」，填入每片最大粒子數上限。開啟自動派工後，
+系統會在指定機台空閒時送入驗證批。模擬設備回傳各腔體最高的每片粒子數，系統採用工單指定的腔體，結果會連回工單和設備事件。
+
+
+### 批次重工
+
+在「批次重工」選擇已完成至少一站的生產批，指定退回站點、人員及重工原因。
+原加工事件與重工紀錄可在「批次追溯」查詢。重工後可由自動派工接手，
+或關閉自動派工後從左側的「下一站」手動開工。若批次有 hold，先在異常處置工作台確認並放行。

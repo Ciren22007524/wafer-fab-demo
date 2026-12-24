@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Eap.Contracts;
 using Microsoft.Extensions.Options;
 using Secs4Net;
@@ -28,6 +29,8 @@ public sealed class EquipmentServer : IAsyncDisposable
     private DateTimeOffset reconnectAt;
 
     /// <summary>一次 HSMS 監聽：連線物件與訊息處理迴圈，斷線注入時整組丟棄重建。</summary>
+    public string EquipmentId { get; }
+
     private sealed class Session(HsmsConnection connection, SecsGem gem, CancellationTokenSource stop)
     {
         public HsmsConnection Connection { get; } = connection;
@@ -39,8 +42,9 @@ public sealed class EquipmentServer : IAsyncDisposable
     /// <param name="tick">機台動作週期，預設 2 秒。</param>
     /// <param name="autoRun">展示用：EAP 完成事件設定後自動開始一批，完成後再開下一批。</param>
     public EquipmentServer(int port, SecsLog log, string bindAddress = "0.0.0.0", EquipmentState? state = null,
-        TimeSpan? tick = null, bool autoRun = false)
+        TimeSpan? tick = null, bool autoRun = false, string equipmentId = EquipmentInfo.EquipmentId)
     {
+        EquipmentId = equipmentId;
         this.log = log;
         this.tick = tick ?? TimeSpan.FromSeconds(2);
         this.autoRun = autoRun;
@@ -59,7 +63,7 @@ public sealed class EquipmentServer : IAsyncDisposable
 
     public void Start()
     {
-        log.Event("equipment.start", new() { ["equipmentId"] = EquipmentInfo.EquipmentId, ["port"] = options.Value.Port });
+        log.Event("equipment.start", new() { ["equipmentId"] = EquipmentId, ["port"] = options.Value.Port });
         OpenSession();
         ticking = Task.Run(() => TickAsync(stopping.Token));
     }
@@ -117,6 +121,26 @@ public sealed class EquipmentServer : IAsyncDisposable
 
     /// <summary>展示用：模擬 AMHS 取走 FOUP。load port 不是 READY_TO_UNLOAD 時拋出例外。</summary>
     public Task RemoveCarrierAsync() => SendAllAsync(Process.RemoveCarrier(), stopping.Token);
+
+    public async Task<bool> ReportMaintenanceAsync(MaintenanceReport report)
+    {
+        SecsMessage? message;
+        lock (State.Sync)
+        {
+            // 把原始 UTF-8 JSON 放在 SECS Binary，保留維修說明中的中文。
+            if (!State.Links.TryGetValue(Ceid.MaintenanceRecorded, out var reportIds)
+                || !reportIds.Any(id => State.Reports.TryGetValue(id, out var variables) && variables.Contains(Dvid.MaintenanceRecord)))
+                return false;
+            var data = Item.B(JsonSerializer.SerializeToUtf8Bytes(report, EapEvent.Json));
+            message = handler.EventReport(Ceid.MaintenanceRecorded, new Dictionary<uint, Item> { [Dvid.MaintenanceRecord] = data });
+            if (message is null)
+                data.Dispose();
+        }
+        if (message is null)
+            return false;
+        await SendAllAsync([message], stopping.Token);
+        return true;
+    }
 
     private static double Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
 

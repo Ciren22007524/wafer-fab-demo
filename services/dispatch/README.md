@@ -20,7 +20,7 @@ MES（WAITING 批次、優先順序、交期）──GET /lots──▶ 派工�
 | `simulate.py` | 離線比較規則：單機、兩站、急件、交期、PM 的事件模擬 |
 | `aps.py` | 離線 CP-SAT 滾動排程，用於同一組模擬資料上的對照實驗 |
 | `dispatcher.py` | 即時派工的決策：什麼時候派、派誰、什麼時候 PM、失敗怎麼辦 |
-| `dispatch_service.py` | 服務：每 2 秒檢查一次，MQTT 發布派工事件、HTTP 查排隊與調整設定 |
+| `dispatch_service.py` | 服務：每 2 秒檢查一次，RabbitMQ 發布派工事件、HTTP 查排隊與調整設定 |
 | `fab_client.py` | 呼叫 MES、模擬機台、R2R 的 HTTP API |
 
 MES 為了派工多了三個欄位：`priority`（1 急件～5，預設 3）、`dueAt`（交期）、`waitingSince`（開始在這一站等待的時間），
@@ -55,7 +55,7 @@ CR < 1 表示後面每一站都不用等也趕不上交期。剩餘加工時間 
 $env:DISPATCH_SERVICE_TOKEN = "dispatch-demo-token-at-least-32-chars"
 $env:MES_SERVICE_TOKEN = "mes-demo-token-at-least-32-characters"
 $env:R2R_SERVICE_TOKEN = "r2r-demo-token-at-least-32-characters"
-poetry run python services/dispatch/dispatch_service.py --broker localhost:1883 --http 127.0.0.1:8088 --enabled --pm-every 6
+poetry run python services/dispatch/dispatch_service.py --amqp amqp://dispatch:dispatch-demo-password@127.0.0.1:5672/%2Ffab --http 127.0.0.1:8088 --enabled --pm-every 6
 ```
 
 ## 離線比較規則
@@ -172,12 +172,44 @@ poetry run pytest services/dispatch/tests
 - 模擬：每批都完成、PM 次數、不會比純加工時間快、共同隨機數、急件保護、CR 平均週期短於 FIFO。
 - 即時派工（假的 MES 與機台）：關閉時不動作、派第一名並附排隊表、機台忙（有 RUNNING 批次、不是 IDLE、FOUP 加工中）時等待、
   派工失敗冷卻後重試、PM 擋住派工直到結束、從觀察更新每站時間、設定檢查。
-- 服務（真實 MQTT broker）：token、`/queue`、`/config`、事件發布到 MQTT 與 JSONL、在線狀態。
+- 服務測試：token、`/queue`、`/config`、事件發布到 RabbitMQ 與 JSONL。
 
 另外 MES 8 個（優先順序與交期、等待起點、改優先順序、舊資料庫補欄位、API）、儀表板 2 個。
 
 ## 之後
 
-- 多台機台：同一站可以由一組機台做（tool group），派工同時決定「哪一批」和「哪一台」。
 - 批量（batch）機台、換配方的 setup 時間：同配方的批次連著做可以少換一次。
-- 把 hold 對週期的影響、PM 排在什麼時候最好，放進模擬比較。
+- 比較不同的 PM 排程與保養門檻。
+
+
+## 雙機台與 APS 影子模式
+
+```sh
+poetry run python -m pip install -r services/dispatch/requirements-aps.txt
+poetry run python scripts/fab.py --dual-tools --dispatch --pm-every 1 --aps-shadow
+```
+
+`--dual-tools` 使用 RabbitMQ。ETCH-DEMO-01 與 ETCH-DEMO-02 共用 MES 等待佇列，各自計算 PM 和重試冷卻。
+目前兩道蝕刻工序都可由兩台加工。等候中的批次可被派給任一台可用機台，開工後 MES 會記住實際機台，
+PAUSE／RESUME 都送往該台。儀表板顯示兩台機台各自的狀態、PM 倒數，以及最近的派工。
+
+`--aps-shadow` 搭配 CR 使用。實際選批沿用 CR，事件額外記錄 CP-SAT 建議批號、是否不同、求解毫秒數和回退狀態。
+CP-SAT 以當下這台機台為範圍、最多看 CR 前四批，求解期限 50 ms；雙機台仍各自產生影子建議。
+
+## 故障與 hold 模擬比較
+
+```sh
+poetry run python services/dispatch/simulate.py --aps --disruptions --runs 10 --lots 150
+```
+
+相同種子的到達、交期、加工時間與擾動計畫跨策略共用。預設每批每站有 5% 機率故障，
+當前機台加工延後 45 分鐘；有 8% 機率在站後 hold 90 分鐘，機台可先做其他批。
+最後一站的 hold 也算入完成時間。可用 `--fault-rate`、`--repair-minutes`、`--hold-rate`、
+`--hold-minutes` 調整。求解器不預知故障和 hold。CSV
+`output/dispatch-disruptions.csv` 保存指定負荷下基準與擾動的 P95 週期、急件準交率等比較資料。
+
+## Q-time 派工
+
+使用 launcher 的 `--q-time-seconds` 設定新過站批次的 Q-time。站間剩餘 60 秒內的批次
+優先依到限時間派工，且仍遵守機台選擇、保養、hold 和派工冷卻規則。其他批次依目前選定的
+FIFO／PRIORITY／CR 排序。Q-time 逾時與放行由 MES 管理。APS 影子模式依交期演算，實際派工遵守 Q-time。

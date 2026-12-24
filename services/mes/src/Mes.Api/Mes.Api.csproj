@@ -4,10 +4,16 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
-    <PackageReference Include="MQTTnet" />
+    <PackageReference Include="RabbitMQ.Client" />
+    <Compile Include="../../../common/dotnet/FabRpc.cs" Link="FabRpc.cs" />
+    <Compile Include="../../../eap/src/Eap.Contracts/MaintenanceReport.cs" Link="MaintenanceReport.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Mes.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 批次訊號的來源對應表（LotSignalSources）：可以用 signal-sources 選項換成別的檔 -->
+    <None Update="lot-signal-sources.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

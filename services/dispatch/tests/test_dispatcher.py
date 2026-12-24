@@ -153,3 +153,21 @@ def test_configure_validates_input(setup):
     for bad in ({"rule": "LIFO"}, {"pm_every": -1}, {"pm_seconds": "x"}):
         with pytest.raises(ValueError):
             d.configure(**bad)
+
+
+def test_q_time_dispatch_uses_the_nearest_deadline_and_excludes_expired_lots():
+    fab = FakeFab()
+    fab.add("HOT", waited=400, priority=1)
+    fab.add("NEAR", waited=10, step=1)
+    fab.add("NEARER", waited=5, step=1)
+    fab.add("LATE", waited=500, step=1)
+    fab.lots_by_id["NEAR"].update(qTimeStatus="DUE_SOON", qTimeDueAt=iso(T0 + 22))
+    fab.lots_by_id["NEARER"].update(qTimeStatus="DUE_SOON", qTimeDueAt=iso(T0 + 11))
+    fab.lots_by_id["LATE"].update(qTimeStatus="DUE_SOON", qTimeDueAt=iso(T0 - 1))
+    dispatch = Dispatcher(fab, enabled=True, clock=lambda: T0)
+
+    queue = dispatch.queue(fab.lots())
+    assert [row["lotId"] for row in queue] == ["NEARER", "NEAR", "HOT", "LATE"]
+    assert (queue[0]["qTimeRemainingSeconds"], queue[0]["rank"]) == (11, 1)
+    assert (queue[-1]["qTimeStatus"], queue[-1]["rank"]) == ("EXPIRED", None)
+    assert dispatch.tick()[0]["lotId"] == "NEARER"

@@ -5,9 +5,11 @@
 （scripts/fab.py 會一起啟動。）所有機台、批號、片號與數值都是展示資料。
 """
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import altair as alt
 import numpy as np
@@ -17,10 +19,13 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).parent))
 from fab_ops import FAULTS, FabClient, FabError  # noqa: E402
-from fab_state import FabState, FabSubscriber, JsonlTail  # noqa: E402
+from fab_state import AmqpSubscriber, FabState, JsonlTail  # noqa: E402
+from qualification_ui import qualification_panel  # noqa: E402
+from rework_ui import rework_panel  # noqa: E402
+from lot_trace import timeline  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-BROKER = os.environ.get("FAB_BROKER", "127.0.0.1:1883")
+AMQP_URL = os.environ.get("FAB_AMQP_URL", "amqp://dashboard:dashboard-demo-password@127.0.0.1:5672/%2Ffab")
 YIELD_LOG = os.environ.get("FAB_YIELD_LOG", str(ROOT / "output" / "fab" / "yield-events.jsonl"))
 REFRESH = float(os.environ.get("FAB_REFRESH_SECONDS", "2"))
 
@@ -37,13 +42,12 @@ st.set_page_config(page_title="模擬晶圓廠", page_icon="🏭", layout="wide"
 
 @st.cache_resource
 def live():
-    host, port = BROKER.split(":")
-    state = FabState()
-    return state, FabSubscriber(state, host, int(port)), JsonlTail(YIELD_LOG)
+    state = FabState(stale=15.0)
+    return state, AmqpSubscriber(state, AMQP_URL), JsonlTail(YIELD_LOG)
 
 
 def client():
-    return FabClient(token=os.environ.get("MES_SERVICE_TOKEN", ""), r2r_token=os.environ.get("R2R_SERVICE_TOKEN", ""),
+    return FabClient(eap=os.environ.get("FAB_EAP_URL", "http://127.0.0.1:8085"), token=os.environ.get("MES_SERVICE_TOKEN", ""), r2r_token=os.environ.get("R2R_SERVICE_TOKEN", ""),
                      dispatch_token=os.environ.get("DISPATCH_SERVICE_TOKEN", ""))
 
 
@@ -165,7 +169,8 @@ with st.sidebar:
     def next_steps():
         st.subheader("下一站")
         try:
-            waiting = [lot for lot in fab.lots() if lot["state"] == "WAITING" and lot["stepIndex"] > 0]
+            waiting = [lot for lot in fab.lots() if lot["state"] == "WAITING" and (lot["stepIndex"] > 0 or lot.get("reworkCount", 0) > 0)
+                       and not lot.get("isQualification")]
         except FabError:
             waiting = []
         auto_now = bool((dispatch_config() or {}).get("enabled"))
@@ -205,7 +210,7 @@ with st.sidebar:
 def service_row(snapshot, health):
     status = snapshot["status"]
     services = [
-        ("MQTT broker", subscriber.connected),
+        ("RabbitMQ", subscriber.connected),
         ("模擬機台", health["equipment"]),
         ("EAP", health["eap"]),
         ("FDC", status.get("fdc", {}).get("state") == "ONLINE"),
@@ -243,7 +248,7 @@ def equipment_panel(equipment):
         st.caption("・".join(details))
 
 
-def holds_panel(lots):
+def lots_panel(lots):
     st.subheader("批次")
     if lots is None:
         st.info("MES 連不上（或 MES_SERVICE_TOKEN 不對）")
@@ -258,24 +263,186 @@ def holds_panel(lots):
     } for lot in sorted(lots, key=lambda l: l["updatedAt"], reverse=True)])
     st.dataframe(table, hide_index=True, width="stretch")
 
-    holds = [(lot["lotId"], hold) for lot in lots for hold in lot["activeHolds"]]
-    st.subheader(f"未解除的 hold（{len(holds)}）")
-    if not holds:
-        st.caption("沒有")
-    for lot_id, hold in holds:
-        with st.container(border=True):
-            st.markdown(f"**#{hold['holdId']} {hold['reasonCode']}**　{lot_id} {hold.get('waferId') or ''}　"
-                        f"來源 {hold['source']}　{short_time(hold.get('createdAt'))}")
-            st.caption(hold.get("comment") or "")
-            left, right = st.columns([3, 1])
-            comment = left.text_input("處置", key=f"comment-{hold['holdId']}", label_visibility="collapsed",
-                                      placeholder="處置說明（例如：focus ring 已更換）")
-            if right.button("解除", key=f"release-{hold['holdId']}", width="stretch"):
-                try:
-                    fab.release(lot_id, hold["holdId"], comment or "released from dashboard")
-                    st.toast(f"hold #{hold['holdId']} 已解除")
-                except FabError as error:
-                    st.error(str(error))
+
+def hold_age(created_at, now):
+    age = max(0, int((now - datetime.fromisoformat(created_at)).total_seconds()))
+    hours, remaining = divmod(age, 3600)
+    minutes, seconds = divmod(remaining, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def maintenance_table(records):
+    rows = []
+    for row in records:
+        report = row["report"]
+        rows.append({
+            "機台": row["equipmentId"], "腔體": report["chamber"], "工單": report["workOrderId"],
+            "開始（UTC）": report["startedAt"], "完成（UTC）": report["completedAt"], "處置": report["action"],
+            "更換零件": report.get("partsReplaced"), "結果": report["result"], "紀錄編號": report["recordId"],
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+
+def maintenance_panel():
+    with st.expander("設備維修履歷"):
+        with st.form("maintenance-search"):
+            tool, module, start, end, page = st.columns([2, 1, 2, 2, 1])
+            equipment = tool.text_input("機台", placeholder="ETCH-DEMO-01").strip()
+            chamber = module.text_input("腔體", placeholder="PM2").strip()
+            from_date = start.date_input("完成日起（UTC）", value=None)
+            to_date = end.date_input("完成日迄（UTC）", value=None)
+            page_number = page.number_input("頁次", min_value=1, step=1)
+            submitted = st.form_submit_button("查詢維修")
+        if submitted:
+            st.session_state.pop("maintenance_results", None)
+            try:
+                st.session_state["maintenance_results"] = fab.maintenance_history(
+                    equipmentId=equipment or None, chamber=chamber or None, offset=(page_number - 1) * 50,
+                    **{"from": from_date, "to": to_date},
+                )
+            except FabError as error:
+                st.error(str(error))
+        if "maintenance_results" in st.session_state:
+            records = st.session_state["maintenance_results"]
+            if records:
+                maintenance_table(records)
+            else:
+                st.caption("這一頁沒有符合條件的維修紀錄。")
+
+
+def fdc_chamber(event):
+    if chamber := event.get("chamber"):
+        return chamber
+    # 舊履歷只有摘要文字，例如「#1 FDC_OOC: PM2 chamberPressure …」。
+    if match := re.search(r"\b(PM[0-9]+) chamberPressure\b", event.get("detail") or ""):
+        return match[1]
+    return None
+
+
+def related_maintenance(hold, trigger, history):
+    equipment = trigger.get("equipmentId")
+    chamber = fdc_chamber(trigger)
+    if not equipment or not chamber:
+        st.caption("這筆 FDC hold 缺少機台或腔體，無法比對維修履歷。")
+        return
+    with st.expander(f"{equipment} · {chamber} 維修與警報"):
+        st.caption("異常發生前最近的維修")
+        try:
+            records = fab.maintenance_history(equipmentId=equipment, chamber=chamber, before=trigger.get("sourceAt") or hold["createdAt"], limit=5)
+            if records:
+                maintenance_table(records)
+            else:
+                st.caption("沒有查到同腔體的維修紀錄。")
+        except FabError as error:
+            st.error(str(error))
+        st.caption("這批次的同腔體 FDC 警報與警告")
+        alarms = [event for event in history if event.get("source") == "FDC"
+                  and event.get("equipmentId") == equipment and fdc_chamber(event) == chamber]
+        if alarms:
+            history_table(timeline(alarms, []))
+
+
+def hold_workbench(lots):
+    st.subheader("異常處置工作台")
+    if feedback := st.session_state.pop("hold_workbench_feedback", None):
+        st.toast(feedback)
+    if lots is None:
+        st.warning("目前無法讀取 MES 的異常清單。")
+        return
+
+    cases = {hold["holdId"]: (lot, hold) for lot in lots for hold in lot["activeHolds"]}
+    if not cases:
+        st.caption("目前沒有待處置的 hold。")
+        return
+    cases = dict(sorted(cases.items(), key=lambda item: (item[1][1]["createdAt"], item[0])))
+    now = datetime.now(timezone.utc)
+    st.dataframe(pd.DataFrame([{
+        "Hold": hold_id, "批號": lot["lotId"], "原因": hold["reasonCode"], "來源": hold["source"],
+        "觸發站點": hold.get("operation"), "批次狀態": lot["state"], "已留置": hold_age(hold["createdAt"], now),
+    } for hold_id, (lot, hold) in cases.items()]), hide_index=True, width="stretch")
+
+    def label(hold_id):
+        lot, hold = cases[hold_id]
+        return f"#{hold_id} · {lot['lotId']} · {hold['reasonCode']}"
+
+    hold_id = st.selectbox("待處置異常", list(cases), index=None, placeholder="選擇要查看的 hold", format_func=label,
+                           key="workbench_hold")
+    if hold_id is None:
+        return
+    lot, hold = cases[hold_id]
+    lot_id = lot["lotId"]
+    try:
+        history = fab.history(lot_id)
+    except FabError as error:
+        st.error(f"目前無法讀取批次履歷。{error}")
+        return
+
+    prefix = f"#{hold_id} "
+    trigger = next((event for event in history if event["action"] == "HOLD"
+                    and (event.get("detail") or "").startswith(prefix)), {})
+    case_details = [
+        ("觸發時間", trigger.get("sourceAt") or hold["createdAt"]), ("機台", trigger.get("equipmentId")), ("配方", trigger.get("ppid")),
+        ("晶圓", hold.get("waferId")), ("來源事件", hold.get("refId")), ("觸發說明", hold.get("comment")),
+    ]
+    for name, value in case_details:
+        if value:
+            st.text(f"{name}　{value}")
+    for event in reversed(history):
+        if event["action"] == "HOLD_RETAINED" and (event.get("detail") or "").startswith(prefix):
+            st.text(f"上次留置待查　{event['at']}　{event['detail']}")
+            break
+
+    if hold["source"] == "FDC":
+        related_maintenance(hold, trigger, history)
+    with st.expander("相關批次紀錄"):
+        history_table(timeline(history, []))
+
+    revision = st.session_state.get(f"hold_review_revision_{hold_id}", "")
+    with st.form(f"hold-review-{hold_id}-{revision}", enter_to_submit=False):
+        actor = st.text_input("處置人員", max_chars=64, placeholder="工程師帳號，例如 engineer.lin").strip()
+        comment = st.text_area("處置原因", max_chars=1000, placeholder="說明判斷依據或待確認事項").strip()
+        left, right = st.columns(2)
+        retain = left.form_submit_button("留置待查", width="stretch")
+        release = right.form_submit_button("確認放行", width="stretch")
+    if not (retain or release):
+        return
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", actor) or not comment:
+        st.error("請填入處置原因與人員帳號。帳號可使用英數字、點、底線及連字號，並以英數字開頭。")
+        return
+
+    pending = (hold_id, actor, comment)
+    previous, request_id = st.session_state.get("hold_review_pending", (None, None))
+    if pending != previous:
+        request_id = str(uuid4())
+    try:
+        if retain:
+            st.session_state["hold_review_pending"] = (pending, request_id)
+            fab.retain_hold(lot_id, hold_id, actor, comment, request_id)
+            message = f"{lot_id} 的 hold #{hold_id} 已記錄留置待查。"
+        else:
+            released = fab.release(lot_id, hold_id, comment, released_by=actor)
+            message = f"{lot_id} 的 hold #{hold_id} 已由 {released['releasedBy']} 放行。"
+    except FabError as error:
+        st.error(str(error))
+        return
+    st.session_state.pop("hold_review_pending", None)
+    st.session_state["hold_workbench_feedback"] = message
+    st.session_state[f"hold_review_revision_{hold_id}"] = request_id
+    st.rerun()
+
+
+def q_time_label(row):
+    status = row.get("qTimeStatus")
+    if status == "EXPIRED":
+        return "已逾時"
+    if status == "RELEASED":
+        return "逾時已放行"
+    remaining = row.get("qTimeRemainingSeconds")
+    if remaining is None:
+        return "—"
+    minutes, seconds = divmod(remaining, 60)
+    warning = "快到限 " if status == "DUE_SOON" else ""
+    return f"{warning}{minutes:02d}:{seconds:02d}"
 
 
 def dispatch_panel(dispatches):
@@ -288,20 +455,39 @@ def dispatch_panel(dispatches):
     pm = (f"PM 中，還有 {data['pmRemainingSeconds']:.0f} 秒" if data["inPm"]
           else f"每 {data['pmEvery']} 批 PM，已做 {data['sincePm']} 批" if data["pmEvery"] else "不排 PM")
     st.markdown(f"**自動派工{'開' if data['enabled'] else '關'}**　規則 {data['rule']}　{pm}")
+    if tools := data.get("tools"):
+        st.dataframe(pd.DataFrame([{
+            "機台": tool["equipmentId"],
+            "狀態": "PM" if tool["inPm"] else tool["state"] or "—",
+            "已加工": tool["sincePm"],
+            "PM 剩餘秒數": round(tool["pmRemainingSeconds"]),
+        } for tool in tools]), hide_index=True, width="stretch")
     queue = data["queue"]
     if queue:
+        show_q_time = any(row.get("qTimeDueAt") for row in queue)
         st.dataframe(pd.DataFrame([{
             "順位": row["rank"] or "—", "批號": row["lotId"], "站點": row["operation"],
             "優先": PRIORITIES.get(row["priority"], row["priority"]), "交期": short_time(row.get("dueAt")),
+            **({"Q-time": q_time_label(row)} if show_q_time else {}),
             "CR": row["criticalRatio"], "原因": row["reason"],
         } for row in queue]), hide_index=True, width="stretch")
     else:
-        st.caption("沒有等待這台機台的批次")
+        st.caption("沒有等待派工的批次")
     recent = [d for d in reversed(dispatches) if d["kind"] != "CONFIG_CHANGED"][:5]
     if recent:
         st.caption("最近的派工：" + "；".join(
-            f"{short_time(d['at'])} {d['lotId']} {d['operation']}（{d['reason']}）" if d["kind"] == "DISPATCHED"
-            else f"{short_time(d['at'])} {d['kind']} {d.get('lotId') or ''} {d['reason']}" for d in recent))
+            f"{short_time(d['at'])} {d.get('equipmentId', '')} {d['lotId']} {d['operation']}（{d['reason']}）" if d["kind"] == "DISPATCHED"
+            else f"{short_time(d['at'])} {d.get('equipmentId', '')} {d['kind']} {d.get('lotId') or ''} {d['reason']}" for d in recent))
+    if data.get("apsShadow"):
+        samples = [d for d in reversed(dispatches) if "apsShadow" in d][:10]
+        if samples:
+            st.markdown("**APS 影子決策**")
+            st.dataframe(pd.DataFrame([{
+                "機台": d["equipmentId"], "實際選批": d["lotId"],
+                "APS 建議": d["apsShadow"].get("suggestedLotId", "—"),
+                "不同批": d["apsShadow"].get("different"), "求解毫秒": d["apsShadow"].get("solveMs"),
+                "結果": d["apsShadow"]["status"],
+            } for d in samples]), hide_index=True, width="stretch")
     st.caption("CR =（交期 − 現在）÷ 剩餘加工時間，小於 1 表示趕不上交期。剩餘加工時間用實際觀察到的每站時間估。")
 
 
@@ -310,17 +496,14 @@ def control_charts(measurements):
     if not measurements:
         st.caption("還沒有量測：機台加工後每片一點")
         return
-    frames = []
-    for (equipment, chamber), points in sorted(measurements.items(), key=lambda item: str(item[0])):
-        frames.append(pd.DataFrame(points))
-    data = pd.concat(frames, ignore_index=True)
-    data["判斷"] = data["fdc"].map({"ALARM": "ALARM", "WARNING": "WARNING"}).fillna("正常")
-    data["時間"] = data["at"].map(short_time)
-    for column, chamber in zip(st.columns(data["chamber"].nunique()), sorted(data["chamber"].unique())):
-        frame = data[data["chamber"] == chamber].copy()
+    for column, ((equipment, chamber), points_for_chamber) in zip(
+            st.columns(len(measurements)), sorted(measurements.items(), key=lambda item: str(item[0]))):
+        frame = pd.DataFrame(points_for_chamber)
+        frame["判斷"] = frame["fdc"].map({"ALARM": "ALARM", "WARNING": "WARNING"}).fillna("正常")
+        frame["時間"] = frame["at"].map(short_time)
         # 換配方就是另一張管制圖：界限線按「連續同配方的一段」分開畫，不跨段連線
         frame["segment"] = (frame["ppid"] != frame["ppid"].shift()).cumsum()
-        base = alt.Chart(frame).encode(x=alt.X("n:Q", title=f"{chamber} 第幾片", axis=alt.Axis(tickMinStep=1)))
+        base = alt.Chart(frame).encode(x=alt.X("n:Q", title=f"{equipment} · {chamber} 第幾片", axis=alt.Axis(tickMinStep=1)))
         y = alt.Y("value:Q", title="壓力 (mTorr)", scale=alt.Scale(zero=False))
         line = base.mark_line(color=SERIES, strokeWidth=2).encode(y=y)
         limits = [base.mark_line(color=LIMIT, strokeDash=[4, 3], strokeWidth=1).encode(y=f"{name}:Q", detail="segment:N")
@@ -349,14 +532,14 @@ def r2r_panel(series, resets, recommendations):
         return
     labels = ["有 R2R", "無 R2R（估計）", "超規"]
     for column, (key, points) in zip(st.columns(len(threads)), sorted(threads.items(), key=lambda item: str(item[0]))):
-        chamber = key[1]
+        equipment, chamber = key[:2]
         frame = pd.DataFrame(points)
         frame["時間"] = frame["at"].map(short_time)
         long = pd.concat([
             frame.assign(系列=lambda f: f["oos"].map({True: labels[2], False: labels[0]}), 深度=frame["value"], 線=labels[0]),
             frame.assign(系列=labels[1], 深度=frame["openLoop"], 線=labels[1]),
         ], ignore_index=True)
-        x = alt.X("n:Q", title=f"{chamber} 第幾片", axis=alt.Axis(tickMinStep=1))
+        x = alt.X("n:Q", title=f"{equipment} · {chamber} 第幾片", axis=alt.Axis(tickMinStep=1))
         y = alt.Y("深度:Q", title="蝕刻深度 (nm)", scale=alt.Scale(zero=False))
         # 線用固定顏色各畫一條，不和點共用顏色 scale（共用的話圖例會混在一起）
         lines = [alt.Chart(long[long["線"] == name]).mark_line(strokeWidth=2, color=color).encode(x=x, y=y)
@@ -438,20 +621,38 @@ def alarm_feed(alarms, feed):
             } for f in reversed(feed)]), hide_index=True, width="stretch", height=260)
 
 
-def lot_history(lots):
-    if not lots:
-        return
-    with st.expander("批次履歷（MES）"):
-        choice = st.selectbox("批號", [lot["lotId"] for lot in sorted(lots, key=lambda l: l["updatedAt"], reverse=True)])
-        try:
-            rows = fab.history(choice)
-        except FabError as error:
-            st.error(str(error))
-            return
-        st.dataframe(pd.DataFrame([{
-            "時間": short_time(h["at"]), "動作": h["action"], "站點": h.get("operation") or "", "來源": h.get("source") or "",
-            "內容": h.get("detail") or "",
-        } for h in reversed(rows)]), hide_index=True, width="stretch", height=300)
+def history_table(rows):
+    st.dataframe(pd.DataFrame([{
+        "時間": row["at"], "來源": row["source"], "動作": row["action"], "站點": row["operation"],
+        "機台": row["equipmentId"], "配方": row["ppid"], "內容": row["detail"],
+    } for row in rows]), hide_index=True, width="stretch", height=330)
+
+
+def lot_history():
+    with st.expander("批次追溯"):
+        with st.form("lot-trace"):
+            lot_id = st.text_input("批號", placeholder="LOT-1001").strip()
+            submitted = st.form_submit_button("查詢")
+        if submitted and lot_id:
+            try:
+                history = fab.history(lot_id)
+            except FabError as error:
+                st.session_state.pop("lot_trace_result", None)
+                st.error(str(error))
+                return
+            try:
+                decisions = fab.dispatch_decisions(lot_id)
+                dispatch_available = True
+            except FabError:
+                decisions = []
+                dispatch_available = False
+            st.session_state["lot_trace_result"] = (lot_id, timeline(history, decisions), dispatch_available)
+        if result := st.session_state.get("lot_trace_result"):
+            selected, rows, dispatch_available = result
+            st.caption(selected)
+            if not dispatch_available:
+                st.warning("派工紀錄目前無法讀取。")
+            history_table(rows)
 
 
 @st.fragment(run_every=REFRESH)
@@ -472,6 +673,10 @@ def dashboard():
     service_row(snapshot, health)
     st.divider()
     equipment_panel(equipment)
+    hold_workbench(lots)
+    maintenance_panel()
+    qualification_panel(fab, lots)
+    rework_panel(fab, lots)
     left, right = st.columns([3, 2])
     with left:
         control_charts(snapshot["measurements"])
@@ -479,8 +684,8 @@ def dashboard():
         wafer_maps(snapshot["maps"])
     with right:
         dispatch_panel(snapshot["dispatches"])
-        holds_panel(lots)
-        lot_history(lots)
+        lots_panel(lots)
+        lot_history()
     alarm_feed(snapshot["alarms"], snapshot["feed"])
 
 

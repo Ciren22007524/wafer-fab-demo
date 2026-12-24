@@ -1,81 +1,70 @@
-"""派工服務（RTD）：每隔幾秒檢查機台，空出來時依規則從 MES 挑下一批送上機台，並依批數排 PM。
-
-    set DISPATCH_SERVICE_TOKEN=...（至少 32 字元）
-    set MES_SERVICE_TOKEN=...      （呼叫 MES）
-    set R2R_SERVICE_TOKEN=...      （PM 後重設 R2R，可省略）
-    poetry run python services/dispatch/dispatch_service.py --broker localhost:1883 --http 127.0.0.1:8088 [--enabled] [--rule CR] [--pm-every 6]
-
-- 事件發布到 fab/{area}/{equipmentId}/dispatch（QoS 1）：DISPATCHED、DISPATCH_FAILED、PM_STARTED、PM_COMPLETED、CONFIG_CHANGED，
-  格式見 contracts/dispatch.md。
-- 在線狀態發布在 fab/dispatch/status（retained，異常斷線時由 Last Will 代發 OFFLINE）。
-- HTTP（Bearer token，/health 除外）：GET /queue、GET /decisions、GET /config、POST /config。
-- 預設關閉自動派工（--enabled 或 POST /config 打開），手動開工和自動派工不會同時搶同一台機台。
-"""
+"""派工服務：透過 RabbitMQ RPC 向 MES 查批及開工、向 R2R 重設，並提供操作用 HTTP API。"""
 import argparse
 import hmac
 import json
 import os
+import re
 import signal
 import sys
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-import paho.mqtt.client as mqtt
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
+import fabbus  # noqa: E402
+from dispatcher import Dispatcher, ToolGroupDispatcher  # noqa: E402
+from fab_client import FabClient, FabError  # noqa: E402
+from rules import DEFAULT_RULE, RULES  # noqa: E402
 
-from dispatcher import Dispatcher, utc_now
-from fab_client import FabClient, FabError
-from rules import DEFAULT_RULE, RULES
-
-STATUS_TOPIC = "fab/dispatch/status"
-CLIENT_ID = "dispatch-service"
 AREA = "etch"
 MAX_BODY = 16 * 1024
 
 
 class DispatchService:
-    def __init__(self, host, port, dispatcher, token, http_address=("127.0.0.1", 8088), interval=2.0, log_file=None,
-                 client_id=CLIENT_ID, echo=print):
+    def __init__(self, amqp, dispatcher, token, http_address=("127.0.0.1", 8088), interval=2.0, log_file=None, echo=print):
         if len(token) < 32:
             raise ValueError("dispatch service token must contain at least 32 characters")
         self.dispatcher, self.token, self.interval, self.echo = dispatcher, token, interval, echo
         self.lock = threading.Lock()
+        self.log_lock = threading.Lock()
         self.stopping = threading.Event()
         self.last_error = None
         self.log_file = Path(log_file) if log_file else None
         if self.log_file:
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
-        self.connected = threading.Event()
-        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=True)
-        self.client.will_set(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)
-        self.client.on_connect = self._on_connect
-        self.client.on_disconnect = lambda *_: self.connected.clear()
-        self.client.reconnect_delay_set(min_delay=1, max_delay=30)
-        self.host, self.port = host, port
+        self.bus = fabbus.ServiceBus(amqp, "dispatch", log=echo)
         self.http = ThreadingHTTPServer(http_address, self._handler())
         self.http.daemon_threads = True
-
-    @staticmethod
-    def _status(state):
-        return json.dumps({"state": state, "service": "dispatch", "at": utc_now()})
-
-    def _on_connect(self, client, userdata, flags, reason_code, properties):
-        if reason_code.is_failure:
-            self.echo(f"無法連上 broker：{reason_code}")
-            return
-        client.publish(STATUS_TOPIC, self._status("ONLINE"), qos=1, retain=True)
-        self.connected.set()
-        self.echo("已連上 broker")
 
     def publish(self, events):
         for event in events:
             payload = json.dumps(event, ensure_ascii=False)
-            self.client.publish(f"fab/{AREA}/{event['equipmentId']}/dispatch", payload, qos=1)
+            self.bus.publish(AREA, event["equipmentId"], event, message_id=event["dispatchEventId"], kind=event["kind"])
             if self.log_file:
-                with self.log_file.open("a", encoding="utf-8") as f:
+                with self.log_lock, self.log_file.open("a", encoding="utf-8") as f:
                     f.write(payload + "\n")
             self.echo(describe(event))
+
+    def lot_decisions(self, lot_id):
+        """從 JSONL 查完整批次紀錄；未啟用 JSONL 時查最近的事件。"""
+        if self.log_file is not None:
+            try:
+                records = []
+                with self.log_lock, self.log_file.open(encoding="utf-8", errors="replace") as lines:
+                    for line in lines:
+                        try:
+                            record = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(record, dict) and record.get("lotId") == lot_id:
+                            records.append(record)
+                return list(reversed(records))
+            except FileNotFoundError:
+                pass
+        with self.lock:
+            return [event for event in self.dispatcher.recent if event.get("lotId") == lot_id]
 
     # ─────────────────────────── 派工迴圈 ───────────────────────────
 
@@ -122,14 +111,27 @@ class DispatchService:
             def do_GET(self):
                 d = service.dispatcher
                 if self.path == "/health":
-                    return self._reply(HTTPStatus.OK, {"service": "dispatch", "mqtt": service.connected.is_set(),
+                    return self._reply(HTTPStatus.OK, {"service": "dispatch",
+                                                       "amqp": service.bus.connected,
                                                        "lastError": service.last_error, **d.config(), **d.counts})
                 if not self._authorized():
                     return
                 if self.path == "/config":
                     return self._reply(HTTPStatus.OK, d.config())
-                if self.path == "/decisions":
-                    return self._reply(HTTPStatus.OK, list(d.recent))
+                path = urlsplit(self.path)
+                if path.path == "/decisions":
+                    if not path.query:
+                        with service.lock:
+                            return self._reply(HTTPStatus.OK, list(d.recent))
+                    query = parse_qs(path.query, keep_blank_values=True)
+                    lot_ids = query.get("lotId", [])
+                    if len(lot_ids) != 1 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", lot_ids[0]):
+                        return self._reply(HTTPStatus.BAD_REQUEST, {"error": "invalid_lot_id"})
+                    try:
+                        return self._reply(HTTPStatus.OK, service.lot_decisions(lot_ids[0]))
+                    except OSError as error:
+                        service.echo(f"派工紀錄讀取失敗：{error}")
+                        return self._reply(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "decision_log_unavailable"})
                 if self.path == "/queue":
                     try:
                         lots = d.fab.lots()
@@ -163,8 +165,7 @@ class DispatchService:
     # ─────────────────────────── 啟停 ───────────────────────────
 
     def start(self):
-        self.client.connect_async(self.host, self.port, keepalive=30)
-        self.client.loop_start()
+        self.bus.start()
         threading.Thread(target=self.http.serve_forever, name="dispatch-http", daemon=True).start()
         threading.Thread(target=self._loop, name="dispatch-loop", daemon=True).start()
 
@@ -172,10 +173,7 @@ class DispatchService:
         self.stopping.set()
         self.http.shutdown()
         self.http.server_close()
-        info = self.client.publish(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)
-        info.wait_for_publish(timeout=5)
-        self.client.disconnect()
-        self.client.loop_stop()
+        self.bus.stop()
 
 
 def describe(event):
@@ -188,30 +186,44 @@ def describe(event):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="派工：機台空出來時依規則挑下一批，依批數排 PM")
-    parser.add_argument("--broker", default="localhost:1883", help="MQTT broker，host:port")
     parser.add_argument("--http", default="127.0.0.1:8088", help="HTTP 綁定位址，host:port")
-    parser.add_argument("--mes", default="http://127.0.0.1:8086")
     parser.add_argument("--equipment-api", default="http://127.0.0.1:8084", help="模擬機台的控制介面（代替 AMHS）")
-    parser.add_argument("--r2r", default="http://127.0.0.1:8087")
     parser.add_argument("--equipment-id", default="ETCH-DEMO-01")
+    parser.add_argument("--secondary-equipment-api", help="ETCH-DEMO-02 的模擬機台控制網址（需要 RabbitMQ）")
     parser.add_argument("--rule", default=DEFAULT_RULE, choices=RULES)
+    parser.add_argument("--aps-shadow", action="store_true", help="記錄 CP-SAT 的建議，維持 CR 派工")
     parser.add_argument("--enabled", action="store_true", help="啟動時就打開自動派工")
     parser.add_argument("--pm-every", type=int, default=0, help="每幾批做一次 PM，0 = 不排")
     parser.add_argument("--pm-seconds", type=float, default=60.0)
     parser.add_argument("--interval", type=float, default=2.0, help="檢查間隔（秒）")
     parser.add_argument("--log", help="派工事件另外附加到這個 JSONL 檔")
+    parser.add_argument("--amqp", required=True, help="RabbitMQ 的 AMQP URL：事件發到 fab.events，呼叫 MES／R2R 走 RPC")
     args = parser.parse_args(argv)
-    token, mes_token = os.environ.get("DISPATCH_SERVICE_TOKEN", ""), os.environ.get("MES_SERVICE_TOKEN", "")
-    if len(token) < 32 or len(mes_token) < 32:
-        print("需要設定 DISPATCH_SERVICE_TOKEN 與 MES_SERVICE_TOKEN（至少 32 字元）", file=sys.stderr)
-        return 2
-    fab = FabClient(args.mes, args.equipment_api, args.r2r, mes_token, os.environ.get("R2R_SERVICE_TOKEN", ""))
-    dispatcher = Dispatcher(fab, args.equipment_id, args.rule, args.enabled, args.pm_every, args.pm_seconds)
-    host, _, port = args.broker.rpartition(":")
+    token = os.environ.get("DISPATCH_SERVICE_TOKEN", "")
+    if len(token) < 32:
+        parser.error("需要 DISPATCH_SERVICE_TOKEN（至少 32 字元）")
+    rpc = fabbus.RpcClient(args.amqp, "dispatch-rpc")
+    shadow = None
+    if args.aps_shadow:
+        try:
+            from shadow import ApsShadow
+        except ModuleNotFoundError as error:
+            if error.name != "ortools":
+                raise
+            parser.error("--aps-shadow 需要 services/dispatch/requirements-aps.txt")
+        shadow = ApsShadow()
+
+    def tool(equipment_id, url):
+        client = FabClient(rpc=rpc, equipment=url, equipment_id=equipment_id if args.secondary_equipment_api else None)
+        return Dispatcher(client, equipment_id, args.rule, args.enabled, args.pm_every, args.pm_seconds,
+                          progress=lambda message: print(f"  {equipment_id}: {message}"), shadow=shadow)
+
+    primary = tool(args.equipment_id, args.equipment_api)
+    dispatcher = (ToolGroupDispatcher([primary, tool("ETCH-DEMO-02", args.secondary_equipment_api)])
+                  if args.secondary_equipment_api else primary)
     http_host, _, http_port = args.http.rpartition(":")
-    service = DispatchService(host or "localhost", int(port), dispatcher, token, (http_host or "127.0.0.1", int(http_port)),
+    service = DispatchService(args.amqp, dispatcher, token, (http_host or "127.0.0.1", int(http_port)),
                               args.interval, args.log)
-    dispatcher.progress = lambda message: print(f"  {message}")
 
     done = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: done.set())
@@ -224,6 +236,7 @@ def main(argv=None):
             pass
     finally:
         service.stop()
+        rpc.close()
         print(json.dumps(dispatcher.counts, ensure_ascii=False))
     return 0
 

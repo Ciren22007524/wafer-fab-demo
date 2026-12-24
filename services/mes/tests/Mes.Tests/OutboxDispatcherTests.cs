@@ -14,7 +14,7 @@ public sealed class OutboxDispatcherTests : IDisposable
     public OutboxDispatcherTests()
     {
         lots = database.Open(clock);
-        dispatcher = new OutboxDispatcher(lots, eap.Client());
+        dispatcher = new OutboxDispatcher(lots, eap);
     }
 
     public void Dispose() => database.Dispose();

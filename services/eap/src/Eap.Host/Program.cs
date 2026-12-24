@@ -1,3 +1,4 @@
+using FabBus;
 using Eap.Contracts;
 using Eap.Host;
 
@@ -7,11 +8,12 @@ for (var i = 0; i < args.Length - 1; i++)
 {
     options = args[i] switch
     {
+        "--equipment-id" => options with { EquipmentId = args[i + 1] },
         "--host" => options with { EquipmentHost = args[i + 1] },
         "--port" => options with { EquipmentPort = int.Parse(args[i + 1]) },
         "--heartbeat-seconds" => options with { HeartbeatInterval = TimeSpan.FromSeconds(double.Parse(args[i + 1])) },
         "--reconnect-max-seconds" => options with { ReconnectMax = TimeSpan.FromSeconds(double.Parse(args[i + 1])) },
-        "--mqtt" => options with { Mqtt = args[i + 1] },
+        "--amqp" => options with { Amqp = args[i + 1] },
         "--command-url" => options with { CommandUrl = args[i + 1] },
         "--wafer-map-dir" => options with { WaferMapDirectory = args[i + 1] },
         _ => options,
@@ -29,30 +31,38 @@ log.Event("eap.start", new()
     ["reconnectInitialSeconds"] = options.ReconnectInitial.TotalSeconds, ["reconnectMaxSeconds"] = options.ReconnectMax.TotalSeconds,
 });
 var sequencer = new EventSequencer();
-await using IEventSink sink = options.Mqtt is { } broker
-    ? new MqttEventSink(broker.Split(':')[0], broker.Contains(':') ? int.Parse(broker.Split(':')[1]) : 1883,
-        EquipmentInfo.EquipmentId, sequencer.Epoch, log)
+await using IEventSink sink = options.Amqp is { } amqp
+    ? new AmqpEventSink(new Uri(amqp), options.EquipmentId, sequencer.Epoch, log)
     : new LogEventSink(log);
-log.Event("eap.events", new() { ["epoch"] = sequencer.Epoch, ["mqtt"] = options.Mqtt });
+log.Event("eap.events", new() { ["epoch"] = sequencer.Epoch, ["amqp"] = options.Amqp is not null });
 var link = new EquipmentLink(options, log, sink, sequencer);
 var substrates = new SubstrateTracker();
 link.EventReceived += substrates.Observe;
 var waferMaps = new WaferMapCollector(link, sink, sequencer, log, options.WaferMapDirectory, substrates);
 log.Event("eap.wafer_maps", new() { ["directory"] = options.WaferMapDirectory });
-var running = link.RunAsync(cancellation.Token);
+var commands = new CommandService(link, sink, sequencer, log);
+var tasks = new List<Task> { link.RunAsync(cancellation.Token) };
+RpcServer? rpcServer = null;
+if (options.Amqp is { } rpcUrl)
+{
+    var handler = new EapRpc(commands);
+    rpcServer = new RpcServer(new Uri(rpcUrl), $"eap.{options.EquipmentId}.commands", new HashSet<string> { "mes" },
+        handler.HandleAsync, message => log.Event("eap.rpc", new() { ["detail"] = message }));
+    tasks.Add(rpcServer.RunAsync(cancellation.Token));
+}
 // 指令 HTTP：設定 EAP_SERVICE_TOKEN（至少 32 字元）才啟用；預設只綁 127.0.0.1:8085。
 var token = Environment.GetEnvironmentVariable("EAP_SERVICE_TOKEN");
 if (!string.IsNullOrEmpty(token))
 {
-    var api = CommandApi.Create(new CommandService(link, sink, sequencer, log), link, options.CommandUrl, token, substrates, waferMaps);
+    var api = CommandApi.Create(commands, link, options.CommandUrl, token, substrates, waferMaps, () => rpcServer?.Connected);
     await api.StartAsync(cancellation.Token);
     log.Event("eap.command_api", new() { ["url"] = options.CommandUrl });
-    await running;
+    await Task.WhenAll(tasks);
     await api.StopAsync(CancellationToken.None);
     await api.DisposeAsync();
 }
 else
 {
     log.Event("eap.command_api", new() { ["url"] = null, ["reason"] = "EAP_SERVICE_TOKEN not set" });
-    await running;
+    await Task.WhenAll(tasks);
 }

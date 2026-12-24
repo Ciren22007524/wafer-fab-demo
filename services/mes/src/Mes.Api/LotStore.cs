@@ -20,7 +20,11 @@ public sealed partial class LotService
             updated_at TEXT NOT NULL,
             priority INTEGER NOT NULL DEFAULT 3,
             due_at TEXT,
-            waiting_since TEXT
+            waiting_since TEXT,
+            selected_equipment_id TEXT,
+            q_time_due_at TEXT,
+            q_time_released INTEGER NOT NULL DEFAULT 0,
+            rework_count INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS lots_carrier ON lots (carrier_id, state);
         CREATE TABLE IF NOT EXISTS holds (
@@ -48,7 +52,11 @@ public sealed partial class LotService
             state TEXT NOT NULL,
             source TEXT NOT NULL,
             detail TEXT,
-            ref_id TEXT
+            ref_id TEXT,
+            equipment_id TEXT,
+            ppid TEXT,
+            chamber TEXT,
+            source_at TEXT
         );
         CREATE INDEX IF NOT EXISTS history_lot ON history (lot_id, id);
         CREATE TABLE IF NOT EXISTS outbox (
@@ -61,9 +69,19 @@ public sealed partial class LotService
             created_at TEXT NOT NULL,
             next_attempt_at TEXT NOT NULL,
             last_error TEXT,
-            completed_at TEXT
+            completed_at TEXT,
+            equipment_id TEXT
         );
         CREATE INDEX IF NOT EXISTS outbox_status ON outbox (status, id);
+        CREATE TABLE IF NOT EXISTS equipment_maintenance (
+            equipment_id TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            chamber TEXT NOT NULL,
+            completed_at TEXT NOT NULL,
+            report TEXT NOT NULL,
+            PRIMARY KEY (equipment_id, record_id)
+        );
+        CREATE INDEX IF NOT EXISTS equipment_maintenance_completed ON equipment_maintenance (completed_at DESC);
         CREATE TABLE IF NOT EXISTS processed_messages (
             message_id TEXT PRIMARY KEY,
             kind TEXT NOT NULL,
@@ -77,6 +95,10 @@ public sealed partial class LotService
         // WAL：讀取（API 查詢）不會被寫入擋住。
         Execute(db, null, "PRAGMA journal_mode = WAL;");
         Execute(db, null, Schema);
+        Execute(db, null, QualificationSchema);
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('qualification_attempt') WHERE name = 'particle_upper_limit'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE qualification_attempt ADD COLUMN particle_upper_limit INTEGER;");
         // 加入派工欄位之前建立的資料庫：補上欄位，等待起點先用最後更新時間。
         var columns = new HashSet<string>();
         using (var info = Command(db, null, "PRAGMA table_info(lots)"))
@@ -89,6 +111,30 @@ public sealed partial class LotService
             Execute(db, null, "ALTER TABLE lots ADD COLUMN due_at TEXT");
         if (!columns.Contains("waiting_since"))
             Execute(db, null, "ALTER TABLE lots ADD COLUMN waiting_since TEXT; UPDATE lots SET waiting_since = updated_at;");
+        if (!columns.Contains("selected_equipment_id"))
+            Execute(db, null, "ALTER TABLE lots ADD COLUMN selected_equipment_id TEXT;");
+        if (!columns.Contains("q_time_due_at"))
+            Execute(db, null, "ALTER TABLE lots ADD COLUMN q_time_due_at TEXT;");
+        if (!columns.Contains("q_time_released"))
+            Execute(db, null, "ALTER TABLE lots ADD COLUMN q_time_released INTEGER NOT NULL DEFAULT 0;");
+        if (!columns.Contains("rework_count"))
+            Execute(db, null, "ALTER TABLE lots ADD COLUMN rework_count INTEGER NOT NULL DEFAULT 0;");
+        Execute(db, null, "CREATE INDEX IF NOT EXISTS lots_q_time_due ON lots (q_time_due_at) WHERE state = 'WAITING' AND q_time_released = 0;");
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('outbox') WHERE name = 'equipment_id'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE outbox ADD COLUMN equipment_id TEXT;");
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('history') WHERE name = 'equipment_id'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE history ADD COLUMN equipment_id TEXT;");
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('history') WHERE name = 'ppid'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE history ADD COLUMN ppid TEXT;");
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('history') WHERE name = 'chamber'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE history ADD COLUMN chamber TEXT;");
+        using (var info = Command(db, null, "SELECT name FROM pragma_table_info('history') WHERE name = 'source_at'"))
+            if (info.ExecuteScalar() is null)
+                Execute(db, null, "ALTER TABLE history ADD COLUMN source_at TEXT;");
         Execute(db, null, "DELETE FROM processed_messages WHERE at < $cutoff",
             ("$cutoff", (clock.GetUtcNow() - ProcessedRetention).ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
     }
@@ -129,7 +175,7 @@ public sealed partial class LotService
     {
         using var command = Command(db, tx, $"""
             SELECT lot_id, carrier_id, product, route_id, step_index, state, wafer_ids, pause_requested, created_at, updated_at,
-                   priority, due_at, waiting_since
+                   priority, due_at, waiting_since, selected_equipment_id, q_time_due_at, q_time_released, rework_count
             FROM lots {where}
             """, parameters);
         using var reader = command.ExecuteReader();
@@ -137,7 +183,7 @@ public sealed partial class LotService
         while (reader.Read())
             list.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4),
                 reader.GetString(5), JsonSerializer.Deserialize<string[]>(reader.GetString(6))!, reader.GetInt64(7) != 0,
-                reader.GetString(8), reader.GetString(9), reader.GetInt32(10), Text(reader, 11), Text(reader, 12)));
+                reader.GetString(8), reader.GetString(9), reader.GetInt32(10), Text(reader, 11), Text(reader, 12), Text(reader, 13), Text(reader, 14), reader.GetInt64(15) != 0, reader.GetInt32(16)));
         return list;
     }
 
@@ -161,14 +207,14 @@ public sealed partial class LotService
     private static List<OutboxItem> QueryOutbox(SqliteConnection db, SqliteTransaction? tx, string where, params (string, object?)[] parameters)
     {
         using var command = Command(db, tx, $"""
-            SELECT id, lot_id, command, payload, status, attempts, created_at, next_attempt_at, last_error, completed_at
+            SELECT id, lot_id, command, payload, status, attempts, created_at, next_attempt_at, last_error, completed_at, equipment_id
             FROM outbox {where}
             """, parameters);
         using var reader = command.ExecuteReader();
         var list = new List<OutboxItem>();
         while (reader.Read())
             list.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), Text(reader, 3), reader.GetString(4), reader.GetInt32(5),
-                reader.GetString(6), reader.GetString(7), Text(reader, 8), Text(reader, 9)));
+                reader.GetString(6), reader.GetString(7), Text(reader, 8), Text(reader, 9), Text(reader, 10)));
         return list;
     }
 
@@ -177,18 +223,21 @@ public sealed partial class LotService
         after = after with { UpdatedAt = Now() };
         Execute(db, tx, """
             UPDATE lots SET step_index = $step, state = $state, pause_requested = $pause, updated_at = $now,
-                            priority = $priority, due_at = $due, waiting_since = $waiting
+                            priority = $priority, due_at = $due, waiting_since = $waiting, selected_equipment_id = $equipment,
+                            q_time_due_at = $qtime, q_time_released = $qreleased, rework_count = $reworks
             WHERE lot_id = $id
             """, ("$step", after.StepIndex), ("$state", after.State), ("$pause", after.PauseRequested ? 1 : 0), ("$now", after.UpdatedAt),
-            ("$priority", after.Priority), ("$due", after.DueAt), ("$waiting", after.WaitingSince), ("$id", before.LotId));
+            ("$priority", after.Priority), ("$due", after.DueAt), ("$waiting", after.WaitingSince), ("$equipment", after.SelectedEquipmentId), ("$qtime", after.QTimeDueAt),
+            ("$qreleased", after.QTimeReleased ? 1 : 0), ("$reworks", after.ReworkCount), ("$id", before.LotId));
         return after;
     }
 
     private void AddHistory(SqliteConnection db, SqliteTransaction tx, Lot lot, string action, string source, string? detail,
-        string? refId = null, string? operation = null) =>
+        string? refId = null, string? operation = null, string? equipmentId = null, string? ppid = null, string? chamber = null, DateTimeOffset? sourceAt = null) =>
         Execute(db, tx, """
-            INSERT INTO history (lot_id, at, action, operation, state, source, detail, ref_id)
-            VALUES ($lot, $now, $action, $op, $state, $source, $detail, $ref)
+            INSERT INTO history (lot_id, at, action, operation, state, source, detail, ref_id, equipment_id, ppid, chamber, source_at)
+            VALUES ($lot, $now, $action, $op, $state, $source, $detail, $ref, $equipment, $ppid, $chamber, $source_at)
             """, ("$lot", lot.LotId), ("$now", Now()), ("$action", action), ("$op", operation ?? lot.Step?.Operation),
-            ("$state", lot.State), ("$source", source), ("$detail", detail), ("$ref", refId));
+            ("$state", lot.State), ("$source", source), ("$detail", detail), ("$ref", refId),
+            ("$equipment", equipmentId), ("$ppid", ppid), ("$chamber", chamber), ("$source_at", sourceAt is { } at ? Timestamp(at) : null));
 }
