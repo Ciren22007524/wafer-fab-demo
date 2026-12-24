@@ -14,6 +14,7 @@ public static class GoldenRecipes
     {
         ["ET-DEMO-A"] = "3666343e970587888aa4423060dd2cf7d49f01ee57629d89ca111be76d8890e1",
         ["ET-DEMO-B"] = "b93eb95eff2b878804b45c3b17e9e9196e09a4a97a21b7b39eae3d896f771f50",
+        ["BOSCH-DSIE"] = "72678909ca04025490e42ad75678d067a9ee1a8a010d9de4bdf43ae4f63964a8",
     };
 
     public static string Hash(string body) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
@@ -182,6 +183,43 @@ public sealed class CommandService
             return hcack == HcAck.Ok
                 ? CommandResult.Ok()
                 : new(409, "equipment_rejected", hcack, HcAck.Describe(hcack) + (cpacks.Length > 0 ? $" ({cpacks})" : ""));
+        }
+        catch (Exception error) when (error is SecsException or InvalidOperationException or HandshakeException)
+        {
+            return new(503, "equipment_unavailable", null, error.Message);
+        }
+        finally
+        {
+            serial.Release();
+        }
+    }
+
+    /// <summary>
+    /// R2R 在批次加工中調整之後幾片的蝕刻時間：S2F41 ADJUST_ETCH_TIME。範圍由機台檢查；
+    /// 這批沒有還沒加工的晶圓時機台回 HCACK 2。
+    /// </summary>
+    public async Task<CommandResult> AdjustEtchTimeAsync(string lotId, IReadOnlyDictionary<string, double> parameters, CancellationToken cancellation)
+    {
+        if (!lots.ContainsKey(lotId))
+            return new(404, "unknown_lot", null, $"lot {lotId} is not registered");
+        if (parameters.Count == 0 || parameters.Any(p => !p.Key.EndsWith(RecipeParameter.EtchTimeSuffix, StringComparison.Ordinal) || !double.IsFinite(p.Value)))
+            return new(400, "invalid_recipe_parameter", null, "only finite {chamber}.EtchTimeS values can be adjusted");
+        if (!link.IsOnline)
+            return new(503, "equipment_offline", null, "equipment is not connected");
+        await serial.WaitAsync(cancellation);
+        try
+        {
+            using var reply = await link.SendAsync(new SecsMessage(2, 41, true)
+            {
+                Name = "HostCommandSend",
+                SecsItem = L(A(Rcmd.AdjustEtchTime), L(parameters.Select(p => L(A(p.Key), F8(p.Value))).Prepend(L(A("LOTID"), A(lotId))))),
+            }, cancellation);
+            var hcack = reply.SecsItem is { Format: SecsFormat.List, Count: 2 } body ? body[0].FirstValue<byte>() : byte.MaxValue;
+            log.Event("eap.adjust_etch_time", new()
+            {
+                ["lotId"] = lotId, ["hcack"] = hcack, ["parameters"] = string.Join(", ", parameters.Select(p => $"{p.Key}={p.Value}")),
+            });
+            return hcack == HcAck.Ok ? CommandResult.Ok() : new(409, "equipment_rejected", hcack, HcAck.Describe(hcack));
         }
         catch (Exception error) when (error is SecsException or InvalidOperationException or HandshakeException)
         {

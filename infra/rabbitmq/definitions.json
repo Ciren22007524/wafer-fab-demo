@@ -2,7 +2,7 @@
   "users": [
     {
       "name": "fab-admin",
-      "password_hash": "H8qpl5zKSWzr1OA3IIYhsdmr+4GXTCrlKjP1AIjBLJtFDstj",
+      "password_hash": "Yj0u+hOFuwUFDazXQW5zjERosTjNAx2vHW4ZURvCAa3kNnfO",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": [
         "administrator"
@@ -10,55 +10,55 @@
     },
     {
       "name": "eap",
-      "password_hash": "eSMdo0N3gVCxgmQJz3s6/0bfJwLH5zaaYi8lBIUaEFW79wfl",
+      "password_hash": "/+/qKjX6TB4k5Fkxs4xYJWwzod22STlKcwYsNUDK4GwOXx5m",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": []
     },
     {
       "name": "fdc",
-      "password_hash": "2jCLq6/z9Kmuk+wW1sjrbYhqzkWQG+EgvgCu4G2o5gnR0Xtt",
+      "password_hash": "RzlQ+wGNuYccWsGX0bYs4YCJJ4j4FEonXVJ8XaqYPDtX1rej",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": []
     },
     {
       "name": "yield",
-      "password_hash": "MHabIJsvpuZdgwVpUzX2cVXeWt0n6uF6HzJYeIeTw8k7ck1T",
+      "password_hash": "bA2ACS/YPZ5UGezv9skMoNqJwlfxYbxIRAa3QeoVKMhNSGcr",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": []
     },
     {
       "name": "r2r",
-      "password_hash": "ze3yDMyjSBKZTT4TQm6eLTFXCa+wGE+9B1yEZirPo6PUAsRG",
+      "password_hash": "cUm3AUeVVNNAQS+KA094zjvqujn10jqfnBv2g3bXnD/GTQC3",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": []
     },
     {
       "name": "mes",
-      "password_hash": "58+6eQ2I9PjqyFGnNMXXnfCDOAasd5ZrgXme1R1uQ6kMGGda",
+      "password_hash": "iFKm2WtRSjVuHMDbk0JBkiCZ964ZdVNm40dlLS3K2ahZoOri",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": []
     },
     {
       "name": "dispatch",
-      "password_hash": "USTMX0xRGaBqFcKSLJDpTSRfkFGmviuxlXkM+Iaew2LW5zsp",
+      "password_hash": "cyfggfiSC41tQuU5cvfmoXgxPwgSKtWE0n1b5VMw4mN4xln7",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": []
     },
     {
       "name": "dashboard",
-      "password_hash": "YYypKrzPHboLZ9DVinYhu5z7pLoAe21AE0BR2x96iBgE/Wnb",
+      "password_hash": "PEyhmvu9VQnOx/MDpkxhlF8rjr89c01DjA4dTttY9Vjei7HD",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": []
     },
     {
       "name": "mcp",
-      "password_hash": "UlfgmaMTb6n1TOEJlDwak/pLHN/f7hWje61pfNMnRT6xut81",
+      "password_hash": "SyzENBZhpXeofaWrJPchFa1dxzAGZQIDUkGxFYNU9T8UZOIM",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": []
     },
     {
       "name": "launcher",
-      "password_hash": "4uQuGvCZ/QNlY+nbwcq1PZzcac+TNCT+QhAq99RQfYkq9x0J",
+      "password_hash": "Vce6xgMpBAoRKYgMxY/W56+Do6DBLhceCkGe0/hRw/6C2Cej",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": []
     }
@@ -80,7 +80,7 @@
       "user": "eap",
       "vhost": "/fab",
       "configure": "^$",
-      "write": "^(fab\\.events|fab\\.status|amq\\.default)$",
+      "write": "^(fab\\.events|fab\\.trace|fab\\.status|amq\\.default)$",
       "read": "^eap\\..*\\.commands$"
     },
     {
@@ -101,7 +101,7 @@
       "user": "r2r",
       "vhost": "/fab",
       "configure": "^$",
-      "write": "^(fab\\.events|fab\\.status|mes\\.requests|amq\\.default)$",
+      "write": "^(fab\\.events|fab\\.status|mes\\.requests|fab\\.rpc|amq\\.default)$",
       "read": "^r2r\\..*"
     },
     {
@@ -123,21 +123,21 @@
       "vhost": "/fab",
       "configure": "^amq\\.gen-.*",
       "write": "^amq\\.gen-.*",
-      "read": "^(amq\\.gen-.*|fab\\.events|fab\\.status)$"
+      "read": "^(amq\\.gen-.*|fab\\.events|fab\\.status|fab\\.trace)$"
     },
     {
       "user": "mcp",
       "vhost": "/fab",
       "configure": "^amq\\.gen-.*",
       "write": "^amq\\.gen-.*",
-      "read": "^(amq\\.gen-.*|fab\\.events|fab\\.status)$"
+      "read": "^(amq\\.gen-.*|fab\\.events|fab\\.status|fab\\.trace)$"
     },
     {
       "user": "launcher",
       "vhost": "/fab",
       "configure": "^amq\\.gen-.*",
       "write": "^amq\\.gen-.*",
-      "read": "^(amq\\.gen-.*|fab\\.events|fab\\.status)$"
+      "read": "^(amq\\.gen-.*|fab\\.events|fab\\.status|fab\\.trace)$"
     }
   ],
   "topic_permissions": [
@@ -153,6 +153,13 @@
       "vhost": "/fab",
       "exchange": "fab.status",
       "write": "^eap(\\.[^.]+)?$",
+      "read": "^$"
+    },
+    {
+      "user": "eap",
+      "vhost": "/fab",
+      "exchange": "fab.trace",
+      "write": "^eap\\.",
       "read": "^$"
     },
     {
@@ -219,6 +226,13 @@
       "read": "^$"
     },
     {
+      "user": "r2r",
+      "vhost": "/fab",
+      "exchange": "fab.rpc",
+      "write": "^eap\\..*\\.commands$",
+      "read": "^$"
+    },
+    {
       "user": "mes",
       "vhost": "/fab",
       "exchange": "fab.status",
@@ -257,6 +271,13 @@
       "user": "dashboard",
       "vhost": "/fab",
       "exchange": "fab.events",
+      "write": "^$",
+      "read": ".*"
+    },
+    {
+      "user": "dashboard",
+      "vhost": "/fab",
+      "exchange": "fab.trace",
       "write": "^$",
       "read": ".*"
     },
@@ -307,6 +328,15 @@
       "name": "fab.unrouted",
       "vhost": "/fab",
       "type": "fanout",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "fab.trace",
+      "vhost": "/fab",
+      "type": "topic",
       "durable": true,
       "auto_delete": false,
       "internal": false,
@@ -436,6 +466,19 @@
       "auto_delete": false,
       "arguments": {
         "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "fdc.trace",
+      "vhost": "/fab",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum",
+        "x-delivery-limit": 5,
+        "x-max-length": 20000,
+        "x-overflow": "drop-head",
+        "x-single-active-consumer": true
       }
     },
     {
@@ -571,6 +614,14 @@
       "destination": "mes.eap-events.dead",
       "destination_type": "queue",
       "routing_key": "mes.eap-events",
+      "arguments": {}
+    },
+    {
+      "source": "fab.trace",
+      "vhost": "/fab",
+      "destination": "fdc.trace",
+      "destination_type": "queue",
+      "routing_key": "eap.#",
       "arguments": {}
     },
     {

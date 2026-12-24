@@ -114,3 +114,15 @@ PM 清潔、換零件之後要呼叫，不然控制器會用舊的偏差補償�
 
 - `recommendation.get` 與 `POST /recommendations` 共用 args 與結果。MES 最多等 5 秒，失敗時沿用配方標稱值。
 - `thread.reset` 與 `POST /threads/reset` 共用 args 與結果。派工在 PM 清潔後呼叫。
+
+### 逐片調整（R2R → EAP）
+
+配方設定 `per_wafer` 時（`BOSCH-DSIE`），每量完一片就呼叫 `eap.{equipmentId}.commands` 的 `process.adjust-etch-time`，
+只有 `r2r` 帳號可以呼叫：
+
+```json
+{ "lotId": "BOSCH-L03", "parameters": { "PM1.EtchTimeS": 604.8 } }
+```
+
+EAP 送 S2F41 `ADJUST_ETCH_TIME`（自訂指令），從還沒開始的下一片生效，範圍是配方的 ±10%。
+沒有下一片時機台回 HCACK 2，R2R 不當成錯誤；其他失敗發 `R2R_WARNING`，下一片沿用目前的時間。每批從標稱時間重新開始。

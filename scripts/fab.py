@@ -271,16 +271,19 @@ def services(args, status, rabbitmq_dir):
         ]
 
     listed = rabbitmq + [
-        Service("equipment", dotnet + ["services/eap/src/Equipment.Simulator", "--", "--tick-ms", str(args.tick_ms)],
+        Service("equipment", dotnet + ["services/eap/src/Equipment.Simulator", "--", "--tick-ms", str(args.tick_ms)]
+                + (["--replay", str(args.bosch), "--speed", str(args.speed)] if args.bosch else []),
                 lambda: http_json("http://127.0.0.1:8084/state") is not None, ports=[5000, 8084], url="http://127.0.0.1:8084/state"),
         Service("eap", dotnet + ["services/eap/src/Eap.Host", "--",
-                                 "--command-url", eap_url, "--wafer-map-dir", str(OUT / "wafer-maps")] + amqp("eap"),
+                                 "--command-url", eap_url, "--wafer-map-dir", str(OUT / "wafer-maps")] + amqp("eap")
+                + (["--trace"] if args.bosch else []),
                 lambda: ready_http(args.eap_port, equipment_online=True)
                 and status.online("eap.ETCH-DEMO-01"),
                 ports=[args.eap_port], url=f"{eap_url}/health"),
         *second_tool,
         Service("fdc", [py, "services/fdc/fdc_service.py", "--baseline", str(args.baseline),
-                        "--log", str(OUT / "fdc-events.jsonl")] + amqp("fdc"),
+                        "--log", str(OUT / "fdc-events.jsonl")] + amqp("fdc")
+                + (["--trace-limits", str(args.bosch / "fdc-limits.json")] if args.bosch else []),
                 lambda: status.online("fdc")),
         Service("yield", [py, "services/analytics/yield_service.py", "--log", str(OUT / "yield-events.jsonl")]
                 + amqp("yield"),
@@ -302,12 +305,14 @@ def services(args, status, rabbitmq_dir):
                 and status.online("dispatch"),
                 ports=[8088], url="http://127.0.0.1:8088/health"),
     ]
-    if not model.exists():
+    if args.bosch:  # 蝕刻展示只用感測訊號與深度：沒有晶圓圖、沒有派工
+        listed = [s for s in listed if s.name not in ("yield", "dispatch")]
+    elif not model.exists():
         print(f"  找不到 {model.relative_to(ROOT)}，不啟動良率監控（先依 defect-inspection README 訓練 CNN）")
         listed = [s for s in listed if s.name != "yield"]
     if args.dashboard:
         listed.append(Service(
-            "dashboard", [py, "-m", "streamlit", "run", "services/dashboard/app.py", "--server.headless", "true",
+            "dashboard", [py, "-m", "streamlit", "run", "services/dashboard/etch_app.py" if args.bosch else "services/dashboard/app.py", "--server.headless", "true",
                           "--server.port", str(args.dashboard_port), "--server.address", "127.0.0.1",
                           "--browser.gatherUsageStats", "false"],
             lambda: http_json(f"http://127.0.0.1:{args.dashboard_port}/_stcore/health") is not None,
@@ -335,7 +340,11 @@ def main(argv=None):
     parser.add_argument("--pm-seconds", type=float, default=30, help="PM 停機秒數")
     parser.add_argument("--rabbitmq", choices=["auto", "docker", "external"], default="auto",
                         help="RabbitMQ：auto＝優先使用已就緒的 broker，否則啟動 Docker；external＝使用現有 broker")
+    parser.add_argument("--bosch", type=Path, metavar="DIR", help="重播 BOSCH 蝕刻資料（請用 scripts/etch.py，會先準備資料）")
+    parser.add_argument("--speed", type=float, default=60, help="--bosch 的重播倍率")
     args = parser.parse_args(argv)
+    if args.bosch:
+        args.bosch = args.bosch.resolve()
     if args.q_time_seconds < 0:
         parser.error("--q-time-seconds 必須為非負整數")
     if args.fresh and args.output_dir.resolve() != OUT:
@@ -358,7 +367,7 @@ def main(argv=None):
         print(f"已刪除 {OUT}")
     OUT.mkdir(parents=True, exist_ok=True)
 
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1",
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1", **({"FAB_BOSCH_DIR": str(args.bosch)} if args.bosch else {}),
            "FAB_YIELD_LOG": str(OUT / "yield-events.jsonl"), "FAB_EAP_URL": f"http://127.0.0.1:{args.eap_port}"}
     env.pop("FAB_AMQP_URL", None)
     for name, value in DEMO_TOKENS.items():

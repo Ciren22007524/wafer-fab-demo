@@ -15,6 +15,7 @@ namespace Eap.Host;
 public sealed class AmqpEventSink : IEventSink
 {
     public const string EventsExchange = "fab.events";
+    public const string TraceExchange = "fab.trace";
     public const string StatusExchange = "fab.status";
     public static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(5);
     private static readonly CreateChannelOptions ConfirmedChannel = new(true, true, null, null);
@@ -24,7 +25,9 @@ public sealed class AmqpEventSink : IEventSink
     private readonly string epoch;
     private readonly string userId;
     private readonly SecsLog log;
-    private readonly Channel<EapEvent> queue = Channel.CreateBounded<EapEvent>(new BoundedChannelOptions(10_000)
+    private readonly record struct Pending(string Json, string Id, string Kind);
+    private readonly string exchange;
+    private readonly Channel<Pending> queue = Channel.CreateBounded<Pending>(new BoundedChannelOptions(10_000)
     {
         FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true,
     });
@@ -37,32 +40,39 @@ public sealed class AmqpEventSink : IEventSink
     private IChannel? channel;
     private int disposed;
 
-    public AmqpEventSink(Uri uri, string equipmentId, string epoch, SecsLog log, string area = EquipmentInfo.Area)
+    /// <param name="exchange">事件用 fab.events；感測訊號另開一個 sink 送 fab.trace，有自己的連線與暫存，不會擠掉事件。只有送事件的那個發心跳。</param>
+    public AmqpEventSink(Uri uri, string equipmentId, string epoch, SecsLog log, string area = EquipmentInfo.Area,
+        string exchange = EventsExchange)
     {
+        this.exchange = exchange;
         (this.equipmentId, this.epoch, this.log) = (equipmentId, epoch, log);
         RoutingKey = $"eap.{area}.{equipmentId}";
         StatusKey = $"eap.{equipmentId}";
         userId = Uri.UnescapeDataString(uri.UserInfo.Split(':')[0]);
         // 自己處理重連，不用 client 的自動復原：斷線期間 publish 會丟例外，由下面的迴圈重試同一筆
-        factory = new ConnectionFactory { Uri = uri, ClientProvidedName = $"eap-{equipmentId}", AutomaticRecoveryEnabled = false };
+        factory = new ConnectionFactory { Uri = uri, ClientProvidedName = $"eap-{equipmentId}-{exchange}", AutomaticRecoveryEnabled = false };
         worker = Task.Run(() => RunAsync(stopping.Token));
-        heartbeat = Task.Run(() => HeartbeatAsync(stopping.Token));
+        heartbeat = exchange == EventsExchange ? Task.Run(() => HeartbeatAsync(stopping.Token)) : Task.CompletedTask;
     }
 
     public string RoutingKey { get; }
     public string StatusKey { get; }
     public bool Connected => channel is { IsOpen: true };
 
-    public void Publish(EapEvent value)
+    public void Publish(EapEvent value) => Enqueue(new(value.ToJson(), value.EventId, value.Kind));
+
+    public void Publish(TraceMessage value) => Enqueue(new(value.ToJson(), value.TraceId, value.Kind));
+
+    private void Enqueue(Pending value)
     {
         if (!queue.Writer.TryWrite(value))
-            log.Event("amqp.queue_full", new() { ["seq"] = value.Seq });
+            log.Event("amqp.queue_full", new() { ["exchange"] = exchange, ["id"] = value.Id });
     }
 
     private async Task RunAsync(CancellationToken cancellation)
     {
         var delay = TimeSpan.FromSeconds(1);
-        EapEvent? pending = null;
+        Pending? pending = null;
         while (!cancellation.IsCancellationRequested)
         {
             try
@@ -70,7 +80,7 @@ public sealed class AmqpEventSink : IEventSink
                 await EnsureChannelAsync(cancellation);
                 delay = TimeSpan.FromSeconds(1);
                 pending ??= await queue.Reader.ReadAsync(cancellation);
-                await PublishAsync(EventsExchange, RoutingKey, pending.ToJson(), pending.EventId, pending.Kind, cancellation);
+                await PublishAsync(exchange, RoutingKey, pending.Value.Json, pending.Value.Id, pending.Value.Kind, cancellation);
                 pending = null;
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -212,7 +222,7 @@ public sealed class AmqpEventSink : IEventSink
         await stopping.CancelAsync();
         await worker.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         await heartbeat.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        if (Connected)
+        if (Connected && exchange == EventsExchange)
         {
             try
             {

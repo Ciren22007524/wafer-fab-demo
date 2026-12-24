@@ -1,7 +1,7 @@
 [project]
-name = "wafer-fab-demo"
+name = "etch-eap-ees-demo"
 version = "0.1.0"
-description = "晶圓廠 EAP 與良率分析展示：晶圓圖缺陷分類（WM-811K）"
+description = "蝕刻站 EAP／EES 展示：重播 BOSCH 真實感測訊號"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -16,6 +16,7 @@ dependencies = [
     "scikit-learn (>=1.9.1,<2.0.0)",
     "pika (>=1.3.2,<2.0.0)",
     "scipy (>=1.18.1,<2.0.0)",
+    "h5py (>=3.14.0,<4.0.0)",
 ]
 
 [tool.pytest.ini_options]

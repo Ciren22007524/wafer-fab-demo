@@ -82,6 +82,10 @@ public sealed partial class EquipmentProcess
             error = $"carrier {carrierId} is not verified or is already in access";
         else if (slots.Length == 0 || slots.Distinct().Count() != slots.Length || slots.Any(s => !carrier.OccupiedSlots.Contains(s)))
             error = "slots must be distinct occupied slots of the carrier";
+        else if (replay is not null && slots.FirstOrDefault(s => replay.Find(carrier.ContentMap?[s - 1].LotId ?? "", s) is null) is var missing and not 0)
+            error = $"no BOSCH data for slot {missing}; use lot IDs BOSCH-L01 to BOSCH-L10";
+        else if (replay is not null && ppid != BoschReplay.Ppid)
+            error = $"only {BoschReplay.Ppid} can be replayed";
         var parameters = new Dictionary<string, double>();
         error ??= ParseRecipeParameters(recipe, State.Recipes[ppid], parameters);
         if (error is not null)

@@ -56,7 +56,8 @@ public sealed class SecsLog : ISecsGemLogger
         ["event"] = "secs.message", ["dir"] = direction, ["sxfy"] = Name(msg), ["name"] = msg.Name,
         ["systemBytes"] = id, ["replyExpected"] = msg.ReplyExpected,
         ["elapsedMs"] = elapsed is { } value ? Math.Round(value, 2) : null,
-        ["sml"] = SmlWriter.ToSml(msg).TrimEnd(),
+        // trace 一則近千個數值，只記點數，不然日誌一片就有好幾 MB。
+        ["sml"] = msg is { S: 6, F: 1, SecsItem: { Count: 4 } trace } ? $"<L [4] ... {trace[3].Count} values>" : SmlWriter.ToSml(msg).TrimEnd(),
     });
 
     /// <summary>沒有等到回覆就結束的交易（T3 逾時、斷線）不再計時。</summary>

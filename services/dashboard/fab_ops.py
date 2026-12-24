@@ -17,6 +17,14 @@ FAULTS = {
     "jam": "機械手臂卡住（機台警報）",
     "clear": "清除故障",
 }
+# 重播 BOSCH 資料時的故障：主蝕刻期間把真實訊號乘上倍率，從下一片開始生效
+ETCH_FAULTS = {
+    "pressure-high": "腔體壓力偏高 5%",
+    "rf-reflected": "RF 反射功率增加 10%",
+    "he-leak": "晶圓背面氦氣流量加倍（洩漏）",
+    "gas-low": "蝕刻氣體 Gas5 流量少 3%",
+    "clear": "清除故障",
+}
 
 
 class FabError(Exception):
@@ -111,7 +119,7 @@ class FabClient:
     # ---------- 操作 ----------
 
     def fault(self, kind):
-        if kind not in FAULTS:
+        if kind not in FAULTS and kind not in ETCH_FAULTS:
             raise FabError(f"不支援的故障：{kind}")
         return self.sim_call("POST", "faults", {"type": kind})
 
@@ -123,8 +131,10 @@ class FabClient:
     def r2r_threads(self):
         return self.r2r_call("GET", "threads")
 
-    def create_lot(self, lot_id, carrier_id, priority=3, due_at=None, wafer_count=25):
+    def create_lot(self, lot_id, carrier_id, priority=3, due_at=None, wafer_count=25, route_id=None):
         body = {"lotId": lot_id, "carrierId": carrier_id, "waferCount": wafer_count, "priority": priority}
+        if route_id:
+            body["routeId"] = route_id
         if due_at:
             body["dueAt"] = due_at
         return self.mes_call("POST", "lots", body)

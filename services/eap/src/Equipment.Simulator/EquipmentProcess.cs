@@ -119,6 +119,8 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
                     if (State.ProcessState != ProcessState.Paused)
                         return Reply(HcAck.CannotPerformNow, [], $"cannot resume while {State.ProcessState}");
                     return Reply(HcAck.Ok, [], "RESUME", Sent(ChangeState(ProcessState.Executing)));
+                case Rcmd.AdjustEtchTime:
+                    return AdjustEtchTime(parameters);
                 default:
                     return Reply(HcAck.InvalidCommand, [], $"unknown RCMD {rcmd}");
             }
@@ -145,7 +147,8 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
             if (State.ProcessState is ProcessState.Executing or ProcessState.Paused or ProcessState.Alarm)
                 throw new InvalidOperationException($"Cannot start while {State.ProcessState}");
             var carrier = State.LoadPort.Carrier is { ReadyToProcess: true } ready ? ready : null;
-            Run = EtchRun.Create(lotId, now, waferIds, slots ?? carrier?.OccupiedSlots);
+            Run = replay is null ? EtchRun.Create(lotId, now, waferIds, slots ?? carrier?.OccupiedSlots)
+                : EtchRun.Create(lotId, now, waferIds, slots ?? carrier?.OccupiedSlots, [BoschReplay.Chamber], replayGapTicks);
             runParameters = new Dictionary<string, double>();
             State.LotId = lotId;
             State.CurrentPpid = ppid;
@@ -236,8 +239,13 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
             var messages = CarrierEvents(State.LoadPort.Tick());
             if (Run is null && State.ProcessState == ProcessState.Idle)
                 messages.AddRange(StartNextJob(now));
-            if (Run is null || State.ProcessState is not (ProcessState.Executing or ProcessState.Alarm))
+            // 重播模式的 PAUSE 不會把蝕刻中的晶圓停在半途：做完、放回 FOUP，只是不拿下一片。
+            var paused = State.ProcessState == ProcessState.Paused;
+            if (Run is null || !(State.ProcessState is ProcessState.Executing or ProcessState.Alarm || (paused && replay is not null)))
                 return Sent(messages);
+            Run.HoldNewWafers = paused;
+            foreach (var wafer in Run.Wafers.Where(w => w is { Stage: WaferStage.InChamber, TicksLeft: > 0 }))
+                PlaySamples(wafer, last: wafer.TicksLeft == 1, messages);
             Run.Fault = fault == "jam" ? "jam" : null;
             UpdateJamAlarm(messages);
             var (moves, done) = Run.Advance(now);
@@ -249,7 +257,20 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
                 [Dvid.SubstrateLocationState] = U1((byte)wafers[waferId].LocationState),
                 [Dvid.SubstrateProcessingState] = U1((byte)wafers[waferId].ProcessingState),
             };
-            foreach (var finished in done)
+            foreach (var finished in replay is null ? [] : done)
+            {
+                var data = Substrate(finished.WaferId, finished.Slot, finished.Chamber);
+                messages.Add(handler.EventReport(Ceid.SubstrateProcessingChanged, data));
+                // 資料集沒有量測這片時不回報 METROLOGY。
+                if (replay!.Find(Run.LotId, finished.Slot)?.DepthUm is { } depth && wafers[finished.WaferId].EtchTimeS is { } used)
+                {
+                    data[Dvid.MeasurementValue] = F4((float)BoschReplay.ScaledDepth(depth, used));
+                    data[Dvid.MeasurementUnit] = A(BoschReplay.DepthUnit);
+                    data[Dvid.EtchTime] = F4((float)used);
+                    messages.Add(handler.EventReport(Ceid.MetrologyCollected, data));
+                }
+            }
+            foreach (var finished in replay is null ? done : [])
             {
                 // 展示值：正常 30.0–30.8 mTorr 小幅變動；measurement 故障 45 mTorr；drift 每片往上偏。
                 var value = fault switch
@@ -284,9 +305,12 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
                 var data = Substrate(move.WaferId, move.Slot, move.Location);
                 messages.Add(handler.EventReport(move.Arrived ? Ceid.WaferArrived : Ceid.WaferDeparted, data));
                 if (move.Arrived && EtchRun.Chambers.Contains(move.Location))
+                {
+                    BeginReplayWafer(wafers[move.WaferId]);
                     messages.Add(handler.EventReport(Ceid.SubstrateProcessingChanged, data));
+                }
                 // 放回 FOUP：檢測完成，晶圓圖可以取了。
-                if (move.Arrived && move.Location == EtchRun.LoadPort)
+                if (replay is null && move.Arrived && move.Location == EtchRun.LoadPort)
                 {
                     State.AddWaferMap(WaferMap.Generate(move.WaferId, wafers[move.WaferId].Pattern));
                     messages.Add(handler.EventReport(Ceid.WaferMapReady, data));
@@ -296,7 +320,8 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
             if (Run.Jammed)
                 Run.OnRobot!.Pattern = "Scratch";
             UpdateJamAlarm(messages);
-            if (Run.AllCompleted)
+            // PAUSE 時最後一片已經做完也先不結束批次，等 host RESUME（hold 解除）。
+            if (Run.AllCompleted && !paused)
             {
                 // 模擬粒子檢測。正常每片 1–4 顆，受模擬缺陷影響的晶圓至少 20 顆。
                 var particles = Run.Wafers.Where(wafer => wafer.Chamber is not null).GroupBy(wafer => wafer.Chamber!)
@@ -305,7 +330,7 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
                         + (wafer.Pattern is null ? 0u : 20u)))));
                 messages.Add(handler.EventReport(Ceid.ProcessCompleted, new Dictionary<uint, Item>
                 {
-                    [Dvid.ParticleCountsByChamber] = L(particles),
+                    [Dvid.ParticleCountsByChamber] = replay is null ? L(particles) : L(),
                 }));
                 messages.AddRange(ChangeState(ProcessState.Idle));
                 // control job 還有下一個 process job 要用同一個 FOUP 時，carrier 維持 IN_ACCESS。
