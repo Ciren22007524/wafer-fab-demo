@@ -1,23 +1,18 @@
-# EAP 事件契約（MQTT）
+# EAP 事件契約（RabbitMQ）
 
-EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 MQTT，另外發布 EAP 自己的檢查結果
+EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 RabbitMQ，另外發布 EAP 自己的檢查結果
 （配方、載具）與用 Stream 12 取回的晶圓圖。下游（FDC、良率分析、MES）只依這份契約訂閱，不直接碰 SECS。
 所有機台、批號、片號與數值都是展示資料。
 
-## Topic
+## RabbitMQ
 
-| Topic | QoS | retained | 內容 |
-| --- | --- | --- | --- |
-| `fab/{area}/{equipmentId}/events` | 1 | 否 | 事件，一則訊息一筆 JSON |
-| `fab/{area}/{equipmentId}/status` | 1 | 是 | `{"state":"ONLINE"｜"OFFLINE","equipmentId":"…","epoch":"…"}` |
+| Exchange | Routing key | 內容 |
+| --- | --- | --- |
+| `fab.events` | `eap.{area}.{equipmentId}` | 一則訊息一筆 JSON 事件 |
+| `fab.status` | `eap.{equipmentId}` | `ONLINE` 心跳與正常結束時的 `OFFLINE` |
 
-目前只有一台模擬蝕刻機：`area` 為 `etch`、`equipmentId` 為 `ETCH-DEMO-01`，
-也就是 `fab/etch/ETCH-DEMO-01/events`。訂閱整個廠區用 `fab/#`，只看蝕刻區用 `fab/etch/+/events`。
-
-- EAP 連上 broker 時發布 `ONLINE`；正常結束時發布 `OFFLINE`；異常斷線時由 broker 依 Last Will 代發 `OFFLINE`。
-- `status` 表示 EAP 程式是否在線；機台的 HSMS 連線狀態另以 `CONNECTION` 事件表示。
-- broker 斷線期間，EAP 把事件暫存在記憶體佇列（上限 10000 筆，滿了丟最舊的），重連後依序補送。
-- 機台和 EAP 之間 HSMS 斷線時，機台把事件暫存（spool），EAP 重新連線、重新啟用事件後補送。
+- EAP 正常結束時發布 `OFFLINE`，心跳逾時視為離線。HSMS 連線另以 `CONNECTION` 表示。
+- Broker 暫時斷線時，EAP 在記憶體保留最多 10000 筆未確認事件，重連補送。機台也保留 HSMS 斷線期間的事件。
 
 ## 事件格式
 
@@ -76,6 +71,7 @@ EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 
 | `prJobId`、`prJobState` | E40：process job 與狀態（`QUEUED`、`SETTING_UP`、`PROCESSING`、`PAUSED`、`PROCESS_COMPLETE`…） |
 | `ctrlJobId`、`ctrlJobState` | E94：control job 與狀態（`QUEUED`、`SELECTED`、`EXECUTING`、`PAUSED`、`COMPLETED`） |
 | `waferMap`、`defectDies` | Stream 12：晶圓圖（每列一個字串，`1` 良品、`X` 缺陷、`.` 晶圓外）、缺陷 die 數 |
+| `maintenance` | 維修紀錄，見下方 `MAINTENANCE_RECORDED` |
 | `ok`、`reason` | EAP 檢查（RMS_CHECK、CARRIER_CHECK）是否通過、未通過原因 |
 
 ### 事件種類
@@ -95,6 +91,7 @@ EAP 把機台的 SECS 事件（S6F11）與警報（S5F1）轉成 JSON 發布到 
 | `PROCESS_JOB_STATE` | S6F11 CEID 700 | prJobId、prJobState、ctrlJobId、carrierId |
 | `CONTROL_JOB_STATE` | S6F11 CEID 710 | ctrlJobId、ctrlJobState |
 | `WAFER_MAP_READY` | S6F11 CEID 800（晶圓放回 FOUP，檢測結果可取） | lotId、waferId、slot |
+| `MAINTENANCE_RECORDED` | 展示設備 S6F11 CEID 900（RPTID 90） | maintenance |
 | `ALARM_SET`／`ALARM_CLEAR` | S5F1（ALCD bit 8） | alid、alarmText |
 | `HEARTBEAT` | 每次 S1F1／S1F2 成功 | — |
 | `CONNECTION` | EAP 完成交握／連線中斷 | connected，上線時另帶 lotId、ppid |
@@ -148,3 +145,32 @@ EAP 加上 `--wafer-map-dir <資料夾>` 時，每片晶圓圖另存成 `{waferI
 ```
 
 `waferMap` 和 WM-811K 的編碼相同（0 晶圓外、1 良品、2 缺陷），所以用 WM-811K 訓練的模型可以直接分類。
+
+
+### 設備維修紀錄
+
+展示設備以 CEID 900 傳送已完成的維修。RPTID 90 包含 GEM Clock（SVID 1006）和 DVID 2020，
+維修資料是 SECS Binary 裡的 UTF-8 JSON。EAP 解碼為 `maintenance`，使用連線設定的 `equipmentId`。
+
+```json
+{
+  "recordId": "M-20261210-01",
+  "workOrderId": "WO-20261210-01",
+  "chamber": "PM2",
+  "startedAt": "2026-12-10T09:00:00+08:00",
+  "completedAt": "2026-12-10T09:30:00+08:00",
+  "action": "更換聚焦環",
+  "partsReplaced": "聚焦環",
+  "result": "壓力校驗通過"
+}
+```
+
+`recordId`、`workOrderId`、`chamber` 使用 1–64 字元的識別碼，以英數字開頭，可含點、底線和連字號。
+起訖時間須含時區，EAP 轉成 UTC。`action`、`result` 為必填，`partsReplaced` 選填，各最多 1,000 字元。
+同一台設備重送時沿用 `recordId`。模擬設備的 `POST /maintenance/records` 接收這份 JSON，回 202 表示已接受傳送或暫存，
+可用 [MES API](mes-api.md#設備維修履歷) 確認入庫。設備尚未啟用維修回報時回 503，可用原紀錄重試。
+
+
+`PROCESS_COMPLETED.particleCountsByChamber` 是各腔體的最高每片模擬粒子數。
+設備以 `DVID 2021`（由腔體 ASCII 和 U4 粒子數配對的清單）附在完成事件。
+MES 只採用維修工單指定腔體的粒子數。

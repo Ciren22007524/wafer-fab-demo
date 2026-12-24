@@ -138,7 +138,7 @@ poetry run python services/analytics/commonality.py
 六個終端機（專案根目錄）：broker、模擬機台、EAP、FDC、MES 的指令和 [MES README](../mes/README.md#執行) 相同，另外加上：
 
 ```powershell
-poetry run python services/analytics/yield_service.py --broker localhost:1883 --log output/yield-events.jsonl
+poetry run python services/analytics/yield_service.py --amqp amqp://yield:yield-demo-password@127.0.0.1:5672/%2Ffab --log output/yield-events.jsonl
 ```
 
 需要先訓練好 `output/wafer_cnn.pt`（見 [defect-inspection](../defect-inspection/README.md)）。然後：
@@ -179,7 +179,7 @@ poetry run pytest services/analytics/tests
 - 共通性分析：BH 校正、壞批全在某台時排第一且顯著、樣本太少的機台不檢定、植入不改變機台批數、
   無植入很少誤報且強植入找得到。
 - 即時監控：晶圓圖解碼、同 chamber 連續同形狀才 ALARM、chamber 分開、window 跨批與移出、低信心當 none、
-  重送／倒退／壞資料、沒有批號時不要求 hold，以及真實 MQTT broker 的整合測試（含 JSONL 紀錄與狀態 topic）。
+  重送／倒退／壞資料、沒有批號時不要求 hold，以及RabbitMQ 整合測試（事件、批次訊號與 JSONL 紀錄）。
 
 ## 之後
 

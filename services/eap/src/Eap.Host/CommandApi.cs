@@ -18,7 +18,7 @@ public static class CommandApi
     public sealed record CommandRequest(string? LotId);
 
     public static WebApplication Create(CommandService commands, EquipmentLink link, string url, string token, SubstrateTracker? substrates = null,
-        WaferMapCollector? waferMaps = null)
+        WaferMapCollector? waferMaps = null, Func<bool?>? rpcReady = null)
     {
         if (token.Length < 32)
             throw new ArgumentException("EAP service token must contain at least 32 characters");
@@ -40,9 +40,8 @@ public static class CommandApi
             }
             await next();
         });
-        app.MapGet("/health", () => Results.Json(new { service = "eap", online = link.IsOnline, status = link.Status }));
-        app.MapPost("/lots", (LotRequest request) => Reply(commands.RegisterLot(
-            new LotPlan(request.LotId ?? "", request.Ppid ?? "", request.WaferIds ?? [], request.CarrierId ?? "", request.RecipeParameters))));
+        app.MapGet("/health", () => Results.Json(new { service = "eap", online = link.IsOnline, status = link.Status, rpc = rpcReady?.Invoke() }));
+        app.MapPost("/lots", (LotRequest request) => Reply(commands.RegisterLot(Plan(request))));
         if (substrates is not null)
         {
             app.MapGet("/substrates/{waferId}", (string waferId) => substrates.Get(waferId) is { } history
@@ -65,6 +64,9 @@ public static class CommandApi
         });
         return app;
     }
+
+    internal static LotPlan Plan(LotRequest request) =>
+        new(request.LotId ?? "", request.Ppid ?? "", request.WaferIds ?? [], request.CarrierId ?? "", request.RecipeParameters);
 
     private static IResult Reply(CommandResult result) =>
         Results.Json(new { ok = result.Status == 200, error = result.Error, hcack = result.Hcack, reason = result.Reason }, statusCode: result.Status);

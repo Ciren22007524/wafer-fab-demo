@@ -5,25 +5,25 @@ using System.Text.Json;
 using Eap.Contracts;
 using Eap.Host;
 using Equipment.Simulator;
-using MQTTnet;
-using MQTTnet.Server;
+using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
 
 namespace Eap.Tests;
 
-/// <summary>模擬機台 ⇄ HSMS ⇄ EAP → MQTT broker（同一 process 內的 MQTTnet server）→ 訂閱端。</summary>
-public sealed class MqttIntegrationTests : IAsyncLifetime
+/// <summary>模擬機台 ⇄ HSMS ⇄ EAP → RabbitMQ→ 訂閱端。</summary>
+public sealed class AmqpHsmsIntegrationTests : IAsyncLifetime
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(20);
     private readonly int hsmsPort = FreePort();
-    private readonly int mqttPort = FreePort();
     private readonly SecsLog eapLog = new("eap", TextWriter.Null, capture: true);
     private readonly SecsLog equipmentLog = new("equipment", TextWriter.Null);
     private readonly CancellationTokenSource stopping = new();
-    private readonly ConcurrentQueue<(string Topic, string Payload, bool Retain)> received = new();
-    private MqttServer broker = null!;
-    private IMqttClient subscriber = null!;
+    private const string Tool = "ETCH-DEMO-02";
+    private readonly ConcurrentQueue<(string Exchange, string Payload)> received = new();
+    private IConnection connection = null!;
+    private IChannel subscriber = null!;
     private EquipmentServer equipment = null!;
-    private MqttEventSink sink = null!;
+    private AmqpEventSink sink = null!;
     private EventSequencer sequencer = null!;
     private Task running = Task.CompletedTask;
 
@@ -38,32 +38,34 @@ public sealed class MqttIntegrationTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        broker = new MqttServerFactory().CreateMqttServer(new MqttServerOptionsBuilder()
-            .WithDefaultEndpoint().WithDefaultEndpointBoundIPAddress(IPAddress.Loopback).WithDefaultEndpointBoundIPV6Address(IPAddress.None).WithDefaultEndpointPort(mqttPort).Build());
-        await broker.StartAsync();
-        subscriber = new MqttClientFactory().CreateMqttClient();
-        subscriber.ApplicationMessageReceivedAsync += e =>
+        var factory = new ConnectionFactory { Uri = new Uri(AmqpFactAttribute.Url("fab-admin")) };
+        connection = await factory.CreateConnectionAsync();
+        subscriber = await connection.CreateChannelAsync();
+        var queue = (await subscriber.QueueDeclareAsync("", false, true, true)).QueueName;
+        await subscriber.QueueBindAsync(queue, AmqpEventSink.EventsExchange, $"eap.etch.{Tool}");
+        await subscriber.QueueBindAsync(queue, AmqpEventSink.StatusExchange, $"eap.{Tool}");
+        var consumer = new AsyncEventingBasicConsumer(subscriber);
+        consumer.ReceivedAsync += (_, message) =>
         {
-            received.Enqueue((e.ApplicationMessage.Topic, e.ApplicationMessage.ConvertPayloadToString(), e.ApplicationMessage.Retain));
+            received.Enqueue((message.Exchange, System.Text.Encoding.UTF8.GetString(message.Body.Span)));
             return Task.CompletedTask;
         };
-        await subscriber.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", mqttPort).WithClientId("test-subscriber").Build());
-        await subscriber.SubscribeAsync(new MqttClientSubscribeOptionsBuilder().WithTopicFilter("fab/#").Build());
+        await subscriber.BasicConsumeAsync(queue, true, consumer);
 
         equipment = new EquipmentServer(hsmsPort, equipmentLog, "127.0.0.1", tick: TimeSpan.FromMilliseconds(50));
         equipment.Start();
         sequencer = new EventSequencer();
-        sink = new MqttEventSink("127.0.0.1", mqttPort, EquipmentInfo.EquipmentId, sequencer.Epoch, eapLog);
+        sink = new AmqpEventSink(new Uri(AmqpFactAttribute.Url("eap")), Tool, sequencer.Epoch, eapLog);
         var link = new EquipmentLink(new EapOptions
         {
-            EquipmentHost = "127.0.0.1", EquipmentPort = hsmsPort, HeartbeatInterval = TimeSpan.FromMilliseconds(200),
+            EquipmentHost = "127.0.0.1", EquipmentPort = hsmsPort, EquipmentId = Tool, HeartbeatInterval = TimeSpan.FromMilliseconds(200),
             ReconnectInitial = TimeSpan.FromMilliseconds(100), ReconnectMax = TimeSpan.FromMilliseconds(400),
         }, eapLog, sink, sequencer);
         running = Task.Run(() => link.RunAsync(stopping.Token));
         await link.WaitOnlineAsync().WaitAsync(Wait);
     }
 
-    private JsonElement[] Events() => received.Where(m => m.Topic == Topics.Events(EquipmentInfo.EquipmentId))
+    private JsonElement[] Events() => received.Where(m => m.Exchange == AmqpEventSink.EventsExchange)
         .Select(m => JsonDocument.Parse(m.Payload).RootElement).ToArray();
 
     private static async Task Until(Func<bool> condition, string what)
@@ -77,15 +79,15 @@ public sealed class MqttIntegrationTests : IAsyncLifetime
         }
     }
 
-    [Fact]
-    public async Task Lot_events_arrive_on_mqtt_in_order_with_epoch_and_seq()
+    [AmqpFact]
+    public async Task Lot_events_arrive_on_rabbitmq_in_order_with_epoch_and_seq()
     {
-        await Until(() => received.Any(m => m.Topic.EndsWith("/status")), "status published");
-        var status = JsonDocument.Parse(received.First(m => m.Topic.EndsWith("/status")).Payload).RootElement;
+        await Until(() => received.Any(m => m.Exchange == AmqpEventSink.StatusExchange), "status published");
+        var status = JsonDocument.Parse(received.First(m => m.Exchange == AmqpEventSink.StatusExchange).Payload).RootElement;
         Assert.Equal("ONLINE", status.GetProperty("state").GetString());
         Assert.Equal(sequencer.Epoch, status.GetProperty("epoch").GetString());
 
-        await equipment.StartLotAsync("SIM-MQTT", "ET-DEMO-A");
+        await equipment.StartLotAsync("SIM-AMQP", "ET-DEMO-A");
         await Until(() => Events().Any(e => e.GetProperty("kind").GetString() == EventKind.ProcessCompleted), "lot completed");
 
         var events = Events();
@@ -97,7 +99,7 @@ public sealed class MqttIntegrationTests : IAsyncLifetime
         Assert.All(events, e => Assert.Equal(sequencer.Epoch, e.GetProperty("epoch").GetString()));
         Assert.Equal(events.Length, events.Select(e => e.GetProperty("eventId").GetString()).Distinct().Count());
 
-        var lot = events.Where(e => e.TryGetProperty("lotId", out var id) && id.GetString() == "SIM-MQTT").ToArray();
+        var lot = events.Where(e => e.TryGetProperty("lotId", out var id) && id.GetString() == "SIM-AMQP").ToArray();
         Assert.Equal(EventKind.ProcessStarted, lot[0].GetProperty("kind").GetString());
         // 3 片 × 4 次搬送（LP1→TM→PM→TM→LP1）× 離開／到達
         Assert.Equal(12, lot.Count(e => e.GetProperty("kind").GetString() == EventKind.WaferArrived));
@@ -111,7 +113,7 @@ public sealed class MqttIntegrationTests : IAsyncLifetime
         await Until(() => Events().Any(e => e.GetProperty("kind").GetString() == EventKind.Heartbeat), "heartbeat published");
     }
 
-    [Fact]
+    [AmqpFact]
     public async Task Jam_alarm_and_graceful_offline()
     {
         await equipment.StartLotAsync("SIM-JAM", "ET-DEMO-A");
@@ -126,7 +128,7 @@ public sealed class MqttIntegrationTests : IAsyncLifetime
         await stopping.CancelAsync();
         await running.WaitAsync(Wait);
         await sink.DisposeAsync();
-        await Until(() => received.Any(m => m.Topic.EndsWith("/status") && m.Payload.Contains("OFFLINE")), "OFFLINE status");
+        await Until(() => received.Any(m => m.Exchange == AmqpEventSink.StatusExchange && m.Payload.Contains("OFFLINE")), "OFFLINE status");
         // 停止前的 CONNECTION 斷線事件也有送出。
         Assert.Contains(Events(), e => e.GetProperty("kind").GetString() == EventKind.Connection && !e.GetProperty("connected").GetBoolean());
     }
@@ -135,12 +137,14 @@ public sealed class MqttIntegrationTests : IAsyncLifetime
     {
         await stopping.CancelAsync();
         await running.WaitAsync(Wait);
-        await sink.DisposeAsync();
-        await equipment.DisposeAsync();
-        await subscriber.DisconnectAsync();
-        subscriber.Dispose();
-        await broker.StopAsync();
-        broker.Dispose();
+        if (sink is not null)
+            await sink.DisposeAsync();
+        if (equipment is not null)
+            await equipment.DisposeAsync();
+        if (subscriber is not null)
+            await subscriber.DisposeAsync();
+        if (connection is not null)
+            await connection.DisposeAsync();
         stopping.Dispose();
     }
 }

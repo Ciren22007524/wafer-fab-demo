@@ -24,18 +24,18 @@ wafer-fab-demo 把它延伸到晶圓廠，加上 SEMI E87／E90／E40／E94、�
 
 ## 技術棧
 
-和機台通訊用 C#，資料分析用 Python，兩邊只透過 MQTT 上的 JSON 事件溝通（契約放在 `contracts/`）。
+和機台通訊用 C#，資料分析用 Python，服務間透過 RabbitMQ 傳遞 JSON 事件、批次訊號與 RPC（契約放在 `contracts/`）。
 
 | 模組 | 語言／框架 | 主要套件 |
 | --- | --- | --- |
-| EAP、模擬機台 | C# / .NET 10 | Secs4Net（SECS/HSMS）、MQTTnet、xUnit |
+| EAP、模擬機台 | C# / .NET 10 | Secs4Net（SECS/HSMS）、RabbitMQ.Client、xUnit |
 | MES | C# / ASP.NET Core | SQLite |
 | 缺陷檢查 | Python 3.12 | PyTorch、scikit-learn、pandas |
-| FDC | Python 3.12 | scikit-learn、paho-mqtt、pytest（測試用 amqtt broker） |
-| 良率分析 | Python 3.12 | pandas、SciPy、PyTorch、paho-mqtt |
-| R2R、派工 | Python 3.12 | paho-mqtt、標準函式庫 HTTP 伺服器 |
+| FDC | Python 3.12 | scikit-learn、pika、pytest |
+| 良率分析 | Python 3.12 | pandas、SciPy、PyTorch、pika |
+| R2R、派工 | Python 3.12 | pika、標準函式庫 HTTP 伺服器 |
 | 檢視畫面、儀表板 | Python 3.12 | Streamlit、Altair |
-| 訊息 | MQTT（Mosquitto） | |
+| 訊息 | RabbitMQ | |
 | CI | GitHub Actions | .NET 測試（EAP、MES）、Python 測試 |
 
 分工原則：EAP 只負責通訊與翻譯（HSMS 連線、E87／E90／E40／E94 狀態機、S12 晶圓圖轉 JSON），
@@ -86,36 +86,47 @@ poetry install
 另外需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)；良率監控需要先訓練好 CNN（見下方），沒有模型時會略過。
 
 ```powershell
-poetry run python scripts/fab.py --fresh
+poetry run python scripts/fab.py
 ```
 
-依序建置並啟動 broker、模擬機台、EAP、FDC、良率監控、R2R、MES、派工、儀表板，每個就緒才啟動下一個（約 15 秒）。
+需要 Docker 或已載入[拓樸](infra/rabbitmq/README.md)的 RabbitMQ。依序建置並啟動 broker、模擬機台、EAP、FDC、良率監控、R2R、MES、派工、儀表板，每個就緒才啟動下一個（約 15 秒）。
 打開 <http://127.0.0.1:8501>，在左邊開工、注入故障（`drift` 給 FDC 抓、`focus-ring` 只有良率監控抓得到、`etch-rate` 只有 R2R 抓得到）、
 在畫面上解除 hold、做 PM 清潔，或打開自動派工投入一批批次。Ctrl+C 全部停止。細節見 [dashboard README](services/dashboard/README.md)。
+
+### 桌面啟動器
+
+Windows 可在專案資料夾雙擊 **Start Fab.cmd**。把 Python 3.12、Poetry、.NET 10 SDK 和 Docker 準備好並執行一次
+`poetry install` 後，按「啟動整廠」。Linux／macOS 也可執行 `poetry run python scripts/fab_launcher.py`，
+如果作業系統的 Python 安裝未附帶 Tk，請先安裝 Tcl/Tk 支援。中文顯示需要系統有中文字型。
+
+視窗會顯示每個服務是否啟動、就緒或健康檢查異常。儀表板就緒時會自動開啟瀏覽器。
+可從同一畫面停止服務，也可在下次啟動前勾選雙機台。正常啟動會保留 `output/fab` 的展示資料，
+外部 RabbitMQ 會繼續執行。首次啟動可能需要下載 RabbitMQ 映像或建置 .NET。
 
 ### 在公司電腦上跑（不裝 PyTorch）
 
 `poetry install` 會從 `download.pytorch.org` 下載 CUDA 版 PyTorch，檔案很大，公司網路也可能擋。
 只跑模擬廠和測試不需要 PyTorch、資料集或顯卡，用 pip 裝其餘套件即可。以下是 Windows PowerShell 的步驟。
 
-1. 安裝 Git、Python 3.12（不支援 3.13）、[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。
+1. 安裝 Git、Python 3.12（不支援 3.13）、[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)、Docker Desktop，並先啟動 Docker。
+   不能用 Docker 時，改為自己安裝 RabbitMQ 並匯入定義，見 [RabbitMQ README](infra/rabbitmq/README.md#啟動)。
 2. 下載並安裝套件（套件清單和 [CI](.github/workflows/ci.yml) 相同，多一個 Streamlit）：
 
    ```powershell
    git clone https://github.com/Ciren22007524/wafer-fab-demo.git
    cd wafer-fab-demo
    py -3.12 -m venv .venv
-   .\.venv\Scripts\python -m pip install -r services/dispatch/requirements-aps.txt "pandas>=3.1.2,<4" "numpy>=2.5.5,<3" "matplotlib>=3.11.2,<4" "scikit-learn>=1.9.1,<2" "scipy>=1.18.1,<2" "paho-mqtt>=2.1,<3" "pillow>=13,<14" "pytest>=9.2,<10" "amqtt>=0.12.2,<0.13" "streamlit>=1.68,<2"
+   .\.venv\Scripts\python -m pip install -r services/dispatch/requirements-aps.txt "pandas>=3.1.2,<4" "numpy>=2.5.5,<3" "matplotlib>=3.11.2,<4" "scikit-learn>=1.9.1,<2" "scipy>=1.18.1,<2" "pillow>=13,<14" "pytest>=9.2,<10" "pika>=1.3.2,<2" "streamlit>=1.68,<2"
    ```
 
-3. 啟動，看到「全部就緒」後打開 <http://127.0.0.1:8501>：
+3. 啟動（第一次會下載 RabbitMQ 映像），看到「全部就緒」後打開 <http://127.0.0.1:8501>：
 
    ```powershell
    $env:NO_PROXY = "localhost,127.0.0.1"
    .\.venv\Scripts\python scripts/fab.py --fresh
    ```
 
-4. 跑測試（可選）：
+4. 跑測試（可選；沒有 RabbitMQ 在執行時，匯流排的整合測試會略過）：
 
    ```powershell
    .\.venv\Scripts\python -m pytest
@@ -128,8 +139,8 @@ poetry run python scripts/fab.py --fresh
 - **卡在 `equipment` 後全部停掉**：設了 `HTTP_PROXY` 卻沒設 `NO_PROXY`，本機的就緒檢查會被送去 proxy。
   `NO_PROXY` 等套件裝完再設，否則 pip 可能抓不到 Windows 的系統 proxy。
 - **防火牆跳窗**：模擬機台的 5000 port 監聽所有網路介面。這個展示只需要本機連線，不必允許外部存取。
-- **連接埠被占用**：會用到 1883、5000、8084–8088、8501，啟動程式會列出被占用的是哪一個。
-- **下載被擋**：安裝需要連到 GitHub、PyPI，第一次建置 .NET 需要連到 NuGet。
+- **連接埠被占用**：會用到 5000、5672、8084–8088、8501、15672，啟動程式會列出被占用的是哪一個。
+- **下載被擋**：安裝需要連到 GitHub、PyPI，第一次啟動需要連到 NuGet 與 Docker Hub。
 - **沒有良率監控**：沒有 `output/wafer_cnn.pt` 時會略過，`focus-ring` 故障不會被抓到，其他功能照常。
 
 ### 各模組
@@ -199,7 +210,8 @@ poetry run pytest services/r2r/tests
 poetry run python services/dispatch/simulate.py
 ```
 
-也可以開啟離線 APS 模式，用 CP-SAT 滾動排程與三條派工規則比較準交率。安裝與執行方式、比較結果及即時派工實測見 [派工 README](services/dispatch/README.md)，介面見 [contracts/dispatch.md](contracts/dispatch.md)。
+使用 `--dual-tools` 啟動第二台蝕刻機並共用派工佇列。安裝 APS 依賴後可加 `--aps-shadow`，
+在儀表板比較實際 CR 選批與 CP-SAT 建議。離線模擬支援 `--aps --disruptions`，使用相同批次比較基準與故障、hold 情境。安裝與執行方式、比較結果及即時派工實測見 [派工 README](services/dispatch/README.md)，介面見 [contracts/dispatch.md](contracts/dispatch.md)。
 
 LAM 9600 金屬蝕刻資料上的多變量 FDC（PCA 和單變量 SPC 的比較）：
 
@@ -216,6 +228,9 @@ poetry run python services/fdc/lam_etch.py
 | `data/` | 公開資料集（不放進 git） |
 | `output/` | 程式產生的圖片、訓練資料、模型（不放進 git） |
 | `services/` | 各模組 |
+| `contracts/` | 服務之間的 RabbitMQ／HTTP 契約 |
+| `docs/` | [架構與新增服務指南](docs/architecture.md) |
+| `infra/` | [RabbitMQ](infra/rabbitmq/README.md) 拓樸與帳號（搬遷中，見 [ADR 0001](docs/adr/0001-rabbitmq-message-bus.md)） |
 
 ## 授權
 

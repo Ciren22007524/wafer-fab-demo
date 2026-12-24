@@ -24,7 +24,14 @@ public static class Routes
         new("1200-OVER-ETCH", "ETCH-DEMO-01", "ET-DEMO-B"),
     ]);
 
-    public static readonly IReadOnlyDictionary<string, Route> All = new Dictionary<string, Route> { [EtchDemo.RouteId] = EtchDemo };
+    public static readonly Route[] QualificationRoutes =
+    [
+        new("QUAL-ETCH-A", [EtchDemo.Steps[0]]),
+        new("QUAL-ETCH-B", [EtchDemo.Steps[1]]),
+    ];
+
+    public static readonly IReadOnlyDictionary<string, Route> All =
+        QualificationRoutes.Prepend(EtchDemo).ToDictionary(route => route.RouteId);
 }
 
 /// <summary>
@@ -34,8 +41,11 @@ public static class Routes
 public sealed record Lot(
     string LotId, string CarrierId, string Product, string RouteId, int StepIndex, string State,
     IReadOnlyList<string> WaferIds, bool PauseRequested, string CreatedAt, string UpdatedAt,
-    int Priority = LotService.DefaultPriority, string? DueAt = null, string? WaitingSince = null)
+    int Priority = LotService.DefaultPriority, string? DueAt = null, string? WaitingSince = null, string? SelectedEquipmentId = null,
+    string? QTimeDueAt = null, bool QTimeReleased = false, int ReworkCount = 0)
 {
+    public bool IsQualification => Routes.QualificationRoutes.Any(route => route.RouteId == RouteId);
+    public string? EquipmentId => SelectedEquipmentId ?? Step?.EquipmentId;
     public Route Route => Routes.All[RouteId];
     public RouteStep? Step => StepIndex < Route.Steps.Count ? Route.Steps[StepIndex] : null;
 }
@@ -48,12 +58,12 @@ public sealed record Hold(
 }
 
 public sealed record HistoryEntry(
-    long Id, string LotId, string At, string Action, string? Operation, string State, string Source, string? Detail, string? RefId);
+    long Id, string LotId, string At, string Action, string? Operation, string State, string Source, string? Detail, string? RefId, string? EquipmentId = null, string? Ppid = null, string? Chamber = null, string? SourceAt = null);
 
 /// <summary>待送給 EAP 的指令（outbox）：和造成它的狀態變更在同一個交易寫入，由背景依序送出。</summary>
 public sealed record OutboxItem(
     long Id, string LotId, string Command, string? Payload, string Status, int Attempts, string CreatedAt,
-    string NextAttemptAt, string? LastError, string? CompletedAt);
+    string NextAttemptAt, string? LastError, string? CompletedAt, string? EquipmentId = null);
 
 public static class OutboxCommand
 {

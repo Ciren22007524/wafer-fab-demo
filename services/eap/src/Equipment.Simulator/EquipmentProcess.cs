@@ -298,7 +298,15 @@ public sealed partial class EquipmentProcess(EquipmentHandler handler)
             UpdateJamAlarm(messages);
             if (Run.AllCompleted)
             {
-                messages.Add(handler.EventReport(Ceid.ProcessCompleted));
+                // 模擬粒子檢測。正常每片 1–4 顆，受模擬缺陷影響的晶圓至少 20 顆。
+                var particles = Run.Wafers.Where(wafer => wafer.Chamber is not null).GroupBy(wafer => wafer.Chamber!)
+                    .Select(chamber => L(A(chamber.Key), U4(chamber.Max(wafer =>
+                        1u + unchecked((uint)WaferMap.StableHash(wafer.Id + "/particles")) % 4u
+                        + (wafer.Pattern is null ? 0u : 20u)))));
+                messages.Add(handler.EventReport(Ceid.ProcessCompleted, new Dictionary<uint, Item>
+                {
+                    [Dvid.ParticleCountsByChamber] = L(particles),
+                }));
                 messages.AddRange(ChangeState(ProcessState.Idle));
                 // control job 還有下一個 process job 要用同一個 FOUP 時，carrier 維持 IN_ACCESS。
                 var more = FinishProcessJob(messages);

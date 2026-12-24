@@ -4,7 +4,7 @@
 
 | 程式 | 內容 |
 | --- | --- |
-| `fdc_service.py` | 即時 FDC：訂閱 EAP 的 MQTT 事件，SPC 管制圖判斷 chamber 壓力，發布 `FDC_ALARM`／`FDC_WARNING` |
+| `fdc_service.py` | 即時 FDC：訂閱 EAP 的 RabbitMQ 事件，SPC 管制圖判斷 chamber 壓力，發布 `FDC_ALARM`／`FDC_WARNING` |
 | `secom.py` | 離線驗證多變量方法：在公開的 SECOM 資料集上用 PCA 的 T² 與 SPE 偵測不良 |
 | `lam_etch.py` | 離線驗證多變量方法：在 LAM 9600 金屬蝕刻資料上，每片晶圓的感測器軌跡 → PCA，和單變量 SPC 比較 |
 
@@ -38,17 +38,14 @@ WARNING 本來就比較常出現（多條規則合在一起），所以只通知
 
 ## 執行
 
-需要 MQTT broker。沒有 Docker／Mosquitto 時，可以用內附的開發用 broker（amqtt，只綁 127.0.0.1）：
+用 launcher 啟動 RabbitMQ、模擬機台、EAP 和 FDC：
 
 ```sh
-# 專案根目錄，四個終端機
-poetry run python services/fdc/dev_broker.py
-poetry run python services/fdc/fdc_service.py --broker localhost:1883 --log output/fdc-events.jsonl
-
-cd services/eap
-dotnet run --project src/Equipment.Simulator -- --auto-run --tick-ms 100
-EAP_SERVICE_TOKEN=demo-token-at-least-32-characters-long dotnet run --project src/Eap.Host -- --mqtt localhost:1883
+poetry run python scripts/fab.py --no-dashboard --baseline 20
 ```
+
+在另一個終端機依 [MES 展示流程](../mes/README.md#執行) 開工；單獨啟動服務時用
+`--amqp amqp://fdc:fdc-demo-password@127.0.0.1:5672/%2Ffab`。
 
 等管制圖建好（每個 chamber 收滿 baseline 筆）後注入故障：
 
@@ -181,7 +178,7 @@ poetry run pytest
 ```
 
 36 個測試：判異規則、界限估計（含少量基準時不過度排除）、誤報率隨 baseline 變化、去重與倒退、
-每 chamber／配方分開的管制圖、每筆 ALARM 都要求 hold、真實 MQTT broker 的整合測試（含 Last Will 與狀態 topic），
+每 chamber／配方分開的管制圖、每筆 ALARM 都要求 hold、RabbitMQ 整合測試（事件與批次訊號），
 以及用合成資料測試 SECOM 與 LAM 的流程（讀 .mat、每步驟特徵、軌跡重新取樣、各實驗中心化、交叉驗證界限、多種感測器合併）。
 
 FDC 和 MES、EAP 一起跑的完整閉環（hold → 機台 PAUSE → 解除 → RESUME）見 [MES README](../mes/README.md)。

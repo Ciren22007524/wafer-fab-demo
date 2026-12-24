@@ -3,15 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Eap.Contracts;
 
-/// <summary>EAP 發布到 MQTT 的標準事件，格式見 contracts/eap-events.md。</summary>
-public static class Topics
-{
-    /// <summary>fab/{area}/{equipmentId}/events：事件，QoS 1。</summary>
-    public static string Events(string equipmentId, string area = EquipmentInfo.Area) => $"fab/{area}/{equipmentId}/events";
-    /// <summary>fab/{area}/{equipmentId}/status：ONLINE／OFFLINE，retained。</summary>
-    public static string Status(string equipmentId, string area = EquipmentInfo.Area) => $"fab/{area}/{equipmentId}/status";
-}
-
+/// <summary>EAP 的標準事件，格式見 contracts/eap-events.md。</summary>
 public sealed record EapEvent
 {
     public required string EventId { get; init; }
@@ -65,6 +57,8 @@ public sealed record EapEvent
     /// <summary>RMS_CHECK：配方檢查是否通過；Reason 為未通過原因。</summary>
     public bool? Ok { get; init; }
     public string? Reason { get; init; }
+    public IReadOnlyDictionary<string, uint>? ParticleCountsByChamber { get; init; }
+    public MaintenanceReport? Maintenance { get; init; }
     public SecsRef? Secs { get; init; }
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -111,4 +105,5 @@ public static class EventKind
     public const string WaferMapReady = "WAFER_MAP_READY";
     /// <summary>EAP 用 Stream 12 取回的晶圓圖（EAP 自己發布）。</summary>
     public const string WaferMap = "WAFER_MAP";
+    public const string MaintenanceRecorded = MaintenanceReport.Kind;
 }

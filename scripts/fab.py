@@ -1,12 +1,4 @@
-"""一鍵啟動整座模擬晶圓廠：broker、模擬機台、EAP、FDC、良率監控、R2R、MES、派工、儀表板（9 個服務）。
-
-    poetry run python scripts/fab.py [--fresh] [--no-dashboard] [--tick-ms 300] [--baseline 8]
-
-依序啟動，每個服務就緒（HTTP health、MQTT 上線狀態）才啟動下一個；任何一個沒起來或中途結束就全部停掉。
-Ctrl+C 依相反順序停止。各服務的輸出寫到 output/fab/logs/{服務}.log。
-
-只給本機展示用：服務都只綁 127.0.0.1，service token 用 README 裡的展示值（環境變數有設就用環境變數）。
-"""
+"""一鍵啟動模擬廠與 RabbitMQ，等待每個服務的健康檢查和心跳。"""
 import argparse
 import json
 import os
@@ -15,17 +7,19 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import paho.mqtt.client as mqtt
-
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output" / "fab"
 LOGS = OUT / "logs"
-BROKER_PORT = 1883
+AMQP_PORT, AMQP_MANAGEMENT_PORT = 5672, 15672
+RABBITMQ_IMAGE = "rabbitmq:4-management"
+RABBITMQ_CONTAINER = "fab-rabbitmq"
+RABBITMQ_DIR = ROOT / "infra" / "rabbitmq"
 DEMO_TOKENS = {
     "EAP_SERVICE_TOKEN": "demo-token-at-least-32-characters-long",
     "MES_SERVICE_TOKEN": "mes-demo-token-at-least-32-characters",
@@ -33,6 +27,14 @@ DEMO_TOKENS = {
     "DISPATCH_SERVICE_TOKEN": "dispatch-demo-token-at-least-32-chars",
 }
 WINDOWS = os.name == "nt"
+STATUS_PREFIX = "FAB_STATUS "
+
+
+def status_reporter(enabled):
+    def emit(name, state, **details):
+        if enabled:
+            print(STATUS_PREFIX + json.dumps({"name": name, "state": state, **details}), flush=True)
+    return emit
 
 
 @dataclass
@@ -45,6 +47,7 @@ class Service:
     timeout: float = 60
     process: subprocess.Popen = None
     log: object = None
+    container_id_file: Path | None = None
 
 
 # ---------- 就緒檢查 ----------
@@ -64,33 +67,24 @@ def http_json(url):
         return None
 
 
-class StatusWatcher:
-    """訂閱各服務的 retained 上線狀態（fab/fdc/status、fab/yield/status、fab/+/+/status）。"""
+def amqp_url(user):
+    """展示用帳號（密碼規則見 infra/rabbitmq/build_definitions.py）。"""
+    return f"amqp://{user}:{user}-demo-password@127.0.0.1:{AMQP_PORT}/%2Ffab"
 
-    def __init__(self, port):
-        self.states = {}
-        self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"fab-launcher-{os.getpid()}")
-        self._client.on_connect = lambda c, *_: c.subscribe([("fab/+/status", 1), ("fab/+/+/status", 1)])
-        self._client.on_message = self._on_message
-        self._client.reconnect_delay_set(0.5, 2)  # broker 還沒起來時一直重試
-        self._client.connect_async("127.0.0.1", port)
-        self._client.loop_start()
 
-    def _on_message(self, client, userdata, message):
-        try:
-            self.states[message.topic] = json.loads(message.payload).get("state")
-        except ValueError:
-            pass
+class Readiness:
+    def __init__(self):
+        sys.path.insert(0, str(ROOT / "services" / "common"))
+        import fabbus
 
-    def online(self, topic):
-        return self.states.get(topic) == "ONLINE"
+        self.board = fabbus.StatusBoard(amqp_url("launcher"), "launcher", log=lambda *_: None).start()
+
+    def online(self, name):
+        return self.board.online(name)
 
     def stop(self):
-        self._client.loop_stop()
-        self._client.disconnect()
+        self.board.stop()
 
-
-# ---------- 啟動與停止 ----------
 
 def kill_children_with_me():
     """Windows：把 launcher 自己放進一個 job object（KILL_ON_JOB_CLOSE），之後啟動的服務（含 dotnet run 再開的程式）
@@ -150,6 +144,13 @@ def wait_ready(service):
 def stop(service, grace=5):
     """先送 Ctrl+Break／SIGINT 讓服務正常結束（發布 OFFLINE、關資料庫），逾時再強制結束整個行程樹。"""
     process = service.process
+    if service.container_id_file and service.container_id_file.is_file():
+        try:
+            container_id = service.container_id_file.read_text(encoding="ascii").strip()
+            if container_id:
+                subprocess.run(["docker", "stop", "--time", str(grace), container_id], capture_output=True, timeout=grace + 5)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"  {service.name}：Docker 停止失敗（{error}）")
     if process is None or process.poll() is not None:
         return
     try:
@@ -173,6 +174,61 @@ def tail(path, lines=15):
         return ""
 
 
+# ---------- RabbitMQ ----------
+
+def docker_available():
+    if shutil.which("docker") is None:
+        return False
+    return subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+
+
+def amqp_ready():
+    """用只看的帳號登入 /fab：連得上表示 broker 起來了、definitions.json 也載入了（帳號存在）。"""
+    if not port_open(AMQP_PORT):
+        return False
+    sys.path.insert(0, str(RABBITMQ_DIR))
+    from wait_ready import ready
+    return ready("127.0.0.1", AMQP_PORT)
+
+
+def rabbitmq_service(config_dir):
+    """前景執行 `docker run --rm`：launcher 停止時 docker 把訊號轉給容器，容器結束後自動刪除。
+    資料不保留（每次啟動都是乾淨的 broker，拓樸由 definitions.json 重建）。"""
+    mounts = [(config_dir / "rabbitmq.conf", "/etc/rabbitmq/conf.d/20-fab.conf"),
+              (config_dir / "docker.conf", "/etc/rabbitmq/conf.d/30-definitions.conf"),
+              (config_dir / "definitions.json", "/etc/rabbitmq/definitions.json")]
+    container_id_file = config_dir / "container.cid"
+    command = ["docker", "run", "--rm", "--name", RABBITMQ_CONTAINER, "--cidfile", str(container_id_file),
+               "-p", f"127.0.0.1:{AMQP_PORT}:5672", "-p", f"127.0.0.1:{AMQP_MANAGEMENT_PORT}:15672"]
+    for source, target in mounts:
+        command += ["-v", f"{source}:{target}:ro"]
+    return Service("rabbitmq", command + [RABBITMQ_IMAGE], amqp_ready, ports=[AMQP_PORT, AMQP_MANAGEMENT_PORT],
+                   url=f"http://127.0.0.1:{AMQP_MANAGEMENT_PORT}（fab-admin / fab-admin-demo-password）", timeout=120,
+                   container_id_file=container_id_file)
+
+
+def resolve_rabbitmq(mode):
+    if mode == "auto":
+        return "external" if amqp_ready() or not docker_available() else "docker"
+    if mode == "docker" and not docker_available():
+        raise SystemExit("--rabbitmq docker：找不到 docker 或 Docker 沒有在執行")
+    return mode
+
+
+def prepare_rabbitmq(mode):
+    if mode == "external":
+        if not amqp_ready():
+            raise SystemExit(f"--rabbitmq external：127.0.0.1:{AMQP_PORT} 的 /fab 登入不了"
+                             "（broker 沒在跑，或還沒匯入 infra/rabbitmq/definitions.json）")
+        print(f"  使用外部 RabbitMQ：amqp://127.0.0.1:{AMQP_PORT}/%2Ffab")
+    if mode != "docker":
+        return
+    if subprocess.run(["docker", "image", "inspect", RABBITMQ_IMAGE], capture_output=True).returncode != 0:
+        print(f"  docker pull {RABBITMQ_IMAGE}")
+        if subprocess.run(["docker", "pull", RABBITMQ_IMAGE]).returncode != 0:
+            raise SystemExit(f"無法下載 {RABBITMQ_IMAGE}")
+
+
 def build_dotnet():
     for project in ("services/eap/Eap.sln", "services/mes/Mes.slnx"):
         print(f"  dotnet build {project}")
@@ -182,36 +238,68 @@ def build_dotnet():
             raise SystemExit(f"{project} 建置失敗")
 
 
-def services(args, status):
+def services(args, status, rabbitmq_dir):
     py = sys.executable
     dotnet = ["dotnet", "run", "--no-build", "--project"]
-    broker = f"localhost:{BROKER_PORT}"
+    eap_url = f"http://127.0.0.1:{args.eap_port}"
     model = ROOT / "output" / "wafer_cnn.pt"
-    listed = [
-        Service("broker", [py, "services/fdc/dev_broker.py", "--port", str(BROKER_PORT)],
-                lambda: port_open(BROKER_PORT), ports=[BROKER_PORT], url=f"mqtt://127.0.0.1:{BROKER_PORT}"),
+    rabbitmq = [rabbitmq_service(rabbitmq_dir)] if args.rabbitmq == "docker" else []
+
+    def amqp(user):
+        return ["--amqp", amqp_url(user)]
+
+    def ready_http(port, *, equipment_online=False):
+        health = http_json(f"http://127.0.0.1:{port}/health")
+        return bool(health is not None and (not equipment_online or health.get("online") is True)
+                    and health.get("rpc") is True)
+
+    secondary_control = "http://127.0.0.1:8096"
+    secondary_eap = "http://127.0.0.1:8097"
+    second_tool = []
+    if args.dual_tools:
+        second_tool = [
+            Service("equipment-02", dotnet + ["services/eap/src/Equipment.Simulator", "--", "--port", "5001",
+                    "--control", secondary_control, "--equipment-id", "ETCH-DEMO-02", "--tick-ms", str(args.tick_ms)],
+                    lambda: http_json(f"{secondary_control}/state") is not None,
+                    ports=[5001, 8096], url=f"{secondary_control}/state"),
+            Service("eap-02", dotnet + ["services/eap/src/Eap.Host", "--", "--port", "5001",
+                    "--command-url", secondary_eap, "--equipment-id", "ETCH-DEMO-02",
+                    "--wafer-map-dir", str(OUT / "wafer-maps-02")] + amqp("eap"),
+                    lambda: ready_http(8097, equipment_online=True)
+                    and status.online("eap.ETCH-DEMO-02"),
+                    ports=[8097], url=f"{secondary_eap}/health"),
+        ]
+
+    listed = rabbitmq + [
         Service("equipment", dotnet + ["services/eap/src/Equipment.Simulator", "--", "--tick-ms", str(args.tick_ms)],
                 lambda: http_json("http://127.0.0.1:8084/state") is not None, ports=[5000, 8084], url="http://127.0.0.1:8084/state"),
-        Service("eap", dotnet + ["services/eap/src/Eap.Host", "--", "--mqtt", broker],
-                lambda: (http_json("http://127.0.0.1:8085/health") or {}).get("online") is True
-                and status.online("fab/etch/ETCH-DEMO-01/status"),
-                ports=[8085], url="http://127.0.0.1:8085/health"),
-        Service("fdc", [py, "services/fdc/fdc_service.py", "--broker", broker, "--baseline", str(args.baseline),
-                        "--log", str(OUT / "fdc-events.jsonl")],
-                lambda: status.online("fab/fdc/status")),
-        Service("yield", [py, "services/analytics/yield_service.py", "--broker", broker, "--log", str(OUT / "yield-events.jsonl")],
-                lambda: status.online("fab/yield/status"), timeout=120),
-        Service("r2r", [py, "services/r2r/r2r_service.py", "--broker", broker, "--http", "127.0.0.1:8087",
-                        "--state", str(OUT / "r2r-state.json"), "--log", str(OUT / "r2r-events.jsonl")],
-                lambda: http_json("http://127.0.0.1:8087/health") is not None and status.online("fab/r2r/status"),
+        Service("eap", dotnet + ["services/eap/src/Eap.Host", "--",
+                                 "--command-url", eap_url, "--wafer-map-dir", str(OUT / "wafer-maps")] + amqp("eap"),
+                lambda: ready_http(args.eap_port, equipment_online=True)
+                and status.online("eap.ETCH-DEMO-01"),
+                ports=[args.eap_port], url=f"{eap_url}/health"),
+        *second_tool,
+        Service("fdc", [py, "services/fdc/fdc_service.py", "--baseline", str(args.baseline),
+                        "--log", str(OUT / "fdc-events.jsonl")] + amqp("fdc"),
+                lambda: status.online("fdc")),
+        Service("yield", [py, "services/analytics/yield_service.py", "--log", str(OUT / "yield-events.jsonl")]
+                + amqp("yield"),
+                lambda: status.online("yield"), timeout=120),
+        Service("r2r", [py, "services/r2r/r2r_service.py", "--http", "127.0.0.1:8087",
+                        "--state", str(OUT / "r2r-state.json"), "--log", str(OUT / "r2r-events.jsonl")] + amqp("r2r"),
+                lambda: ready_http(8087) and status.online("r2r"),
                 ports=[8087], url="http://127.0.0.1:8087/health"),
-        Service("mes", dotnet + ["services/mes/src/Mes.Api", "--", "--mqtt", broker, "--db", str(OUT / "mes.db"),
-                                 "--r2r-url", "http://127.0.0.1:8087"],
-                lambda: http_json("http://127.0.0.1:8086/health") is not None, ports=[8086], url="http://127.0.0.1:8086/health"),
-        Service("dispatch", [py, "services/dispatch/dispatch_service.py", "--broker", broker, "--http", "127.0.0.1:8088",
+        Service("mes", dotnet + ["services/mes/src/Mes.Api", "--", "--db", str(OUT / "mes.db"),
+                                 "--r2r", "--q-time-seconds", str(args.q_time_seconds)] + amqp("mes")
+                                 + (["--dual-tools"] if args.dual_tools else []),
+                lambda: ready_http(8086), ports=[8086], url="http://127.0.0.1:8086/health"),
+        Service("dispatch", [py, "services/dispatch/dispatch_service.py", "--http", "127.0.0.1:8088",
                              "--pm-every", str(args.pm_every), "--pm-seconds", str(args.pm_seconds),
-                             "--log", str(OUT / "dispatch-events.jsonl")] + (["--enabled"] if args.dispatch else []),
-                lambda: http_json("http://127.0.0.1:8088/health") is not None and status.online("fab/dispatch/status"),
+                             "--log", str(OUT / "dispatch-events.jsonl")] + (["--enabled"] if args.dispatch else [])
+                + amqp("dispatch") + (["--secondary-equipment-api", secondary_control] if args.dual_tools else [])
+                + (["--aps-shadow"] if args.aps_shadow else []),
+                lambda: http_json("http://127.0.0.1:8088/health") is not None
+                and status.online("dispatch"),
                 ports=[8088], url="http://127.0.0.1:8088/health"),
     ]
     if not model.exists():
@@ -228,18 +316,34 @@ def services(args, status):
 
 
 def main(argv=None):
+    global OUT, LOGS
     parser = argparse.ArgumentParser(description="一鍵啟動模擬晶圓廠（本機展示用）")
     parser.add_argument("--fresh", action="store_true", help="先刪掉上次的 MES 資料庫與事件紀錄（output/fab）")
     parser.add_argument("--no-dashboard", dest="dashboard", action="store_false", help="不啟動儀表板")
+    parser.add_argument("--output-dir", type=Path, default=OUT, help="MES 資料庫與展示紀錄的目錄")
+    parser.add_argument("--eap-port", type=int, default=8085)
     parser.add_argument("--dashboard-port", type=int, default=8501)
     parser.add_argument("--tick-ms", type=int, default=300, help="模擬機台每個動作的間隔")
     parser.add_argument("--baseline", type=int, default=8, help="FDC Phase I 的筆數")
+    parser.add_argument("--launcher-events", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--skip-build", action="store_true", help="不先建置 .NET 專案")
+    parser.add_argument("--dual-tools", action="store_true", help="啟動兩台蝕刻機共用派工佇列（需要 RabbitMQ）")
+    parser.add_argument("--aps-shadow", action="store_true", help="顯示 APS 建議，實際選批沿用 Q-time 與 CR")
     parser.add_argument("--dispatch", action="store_true", help="啟動時就打開自動派工（預設關閉，可在儀表板打開）")
+    parser.add_argument("--q-time-seconds", type=int, default=0, help="批次站間等待上限，0 = 不啟用")
     parser.add_argument("--pm-every", type=int, default=6, help="自動派工時每幾批做一次 PM，0 = 不排")
     parser.add_argument("--pm-seconds", type=float, default=30, help="PM 停機秒數")
+    parser.add_argument("--rabbitmq", choices=["auto", "docker", "external"], default="auto",
+                        help="RabbitMQ：auto＝優先使用已就緒的 broker，否則啟動 Docker；external＝使用現有 broker")
     args = parser.parse_args(argv)
+    if args.q_time_seconds < 0:
+        parser.error("--q-time-seconds 必須為非負整數")
+    if args.fresh and args.output_dir.resolve() != OUT:
+        parser.error("--fresh 僅用於預設展示目錄；測試可指定新的 --output-dir")
+    OUT = args.output_dir.resolve()
+    LOGS = OUT / "logs"
     sys.stdout.reconfigure(line_buffering=True, errors="replace")  # 導到檔案時即時輸出；主控台編碼不支援的符號不讓它當掉
+    emit = status_reporter(args.launcher_events)
     job = kill_children_with_me()  # noqa: F841（handle 要活到 launcher 結束）
     # Ctrl+Break、SIGTERM 也當成 Ctrl+C：走正常停止流程
     def interrupt(signum, frame):
@@ -251,58 +355,124 @@ def main(argv=None):
 
     if args.fresh and OUT.exists():
         shutil.rmtree(OUT)
-        print(f"已刪除 {OUT.relative_to(ROOT)}")
+        print(f"已刪除 {OUT}")
     OUT.mkdir(parents=True, exist_ok=True)
 
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1",
-           "FAB_YIELD_LOG": str(OUT / "yield-events.jsonl")}
+           "FAB_YIELD_LOG": str(OUT / "yield-events.jsonl"), "FAB_EAP_URL": f"http://127.0.0.1:{args.eap_port}"}
+    env.pop("FAB_AMQP_URL", None)
     for name, value in DEMO_TOKENS.items():
         env.setdefault(name, value)
 
-    print("建置")
-    if not args.skip_build:
-        build_dotnet()
-
     status = None
+    rabbitmq_files = None
     started = []
+    observed = {}
     try:
-        status = StatusWatcher(BROKER_PORT)
-        planned = services(args, status)
-        busy = [f"{s.name}:{p}" for s in planned for p in s.ports if port_open(p)]
+        print("建置")
+        emit("rabbitmq", "starting", detail="檢查 RabbitMQ")
+        try:
+            args.rabbitmq = resolve_rabbitmq(args.rabbitmq)
+            prepare_rabbitmq(args.rabbitmq)
+        except SystemExit as error:
+            emit("rabbitmq", "failed", detail=str(error))
+            raise
+        if args.rabbitmq == "external":
+            emit("rabbitmq", "external", detail="使用既有 RabbitMQ，不隨啟動器停止")
+        else:
+            emit("rabbitmq", "waiting", detail="Docker 已就緒")
+        env["FAB_AMQP_URL"] = amqp_url("dashboard")
+        if not args.skip_build:
+            emit("build", "starting", detail="建置 .NET")
+            build_dotnet()
+
+        config_dir = RABBITMQ_DIR
+        if args.rabbitmq == "docker":
+            # Container 的 rabbitmq 帳號須能讀取 bind mount，即使工作區檔案是 0600。
+            rabbitmq_files = tempfile.TemporaryDirectory(prefix="rabbitmq-", dir=OUT)
+            config_dir = Path(rabbitmq_files.name)
+            for name in ("rabbitmq.conf", "docker.conf", "definitions.json"):
+                target = config_dir / name
+                shutil.copyfile(RABBITMQ_DIR / name, target)
+                target.chmod(0o644)
+        status = Readiness()
+        planned = services(args, status, config_dir)
+        if all(service.name != "yield" for service in planned):
+            emit("yield", "skipped", detail="未找到 CNN 模型")
+        ports = [port for service in planned for port in service.ports]
+        if len(ports) != len(set(ports)):
+            parser.error("服務連接埠重複")
+        busy = [(s, p) for s in planned for p in s.ports if port_open(p)]
         if busy:
-            raise SystemExit(f"連接埠已被占用：{', '.join(busy)}（上次的服務還在跑？）")
+            for service, port in busy:
+                emit(service.name, "failed", detail=f"連接埠 {port} 已被占用")
+            raise SystemExit(f"連接埠已被占用：{', '.join(f'{s.name}:{p}' for s, p in busy)}（上次的服務還在跑？）")
 
         print("啟動")
         for service in planned:
             started_at = time.monotonic()
-            start(service, env)
+            emit(service.name, "starting")
             started.append(service)
+            try:
+                start(service, env)
+            except OSError as error:
+                emit(service.name, "failed", detail=str(error))
+                observed[service.name] = "failed"
+                raise SystemExit(f"{service.name} 無法啟動：{error}") from error
             problem = wait_ready(service)
             if problem:
+                emit(service.name, "failed", detail=problem)
+                observed[service.name] = "failed"
                 print(f"  ✗ {service.name}: {problem}\n--- {service.log.name} ---\n{tail(Path(service.log.name))}")
                 raise SystemExit(1)
+            emit(service.name, "ready", detail=f"{time.monotonic() - started_at:.1f} 秒")
+            observed[service.name] = "ready"
             print(f"  ✓ {service.name:<10} {time.monotonic() - started_at:5.1f} s  {service.url}")
 
-        print(f"\n全部就緒。紀錄在 {LOGS.relative_to(ROOT)}，Ctrl+C 停止。")
-        if args.dashboard:
-            print(f"儀表板：http://127.0.0.1:{args.dashboard_port}")
+        print(f"\n全部就緒。紀錄在 {LOGS}，Ctrl+C 停止。")
+        dashboard_url = f"http://127.0.0.1:{args.dashboard_port}" if args.dashboard else None
+        if dashboard_url:
+            print(f"儀表板：{dashboard_url}")
+        emit("launcher", "ready", url=dashboard_url)
+        monitored = [(s.name, s.ready, "ready") for s in started]
+        if args.rabbitmq == "external":
+            monitored.insert(0, ("rabbitmq", amqp_ready, "external"))
+            observed["rabbitmq"] = "external"
+        next_probe = time.monotonic() + 3
         while True:
             for service in started:
                 if service.process.poll() is not None:
+                    detail = f"程式結束（exit {service.process.returncode}）"
+                    emit(service.name, "failed", detail=detail)
+                    observed[service.name] = "failed"
                     print(f"\n✗ {service.name} 結束了（exit {service.process.returncode}）\n{tail(Path(service.log.name))}")
                     raise SystemExit(1)
+            if args.launcher_events and time.monotonic() >= next_probe:
+                for name, probe, healthy in monitored:
+                    current = healthy if probe() else "unhealthy"
+                    if current != observed[name]:
+                        observed[name] = current
+                        detail = "健康檢查未通過" if current == "unhealthy" else "健康檢查通過"
+                        emit(name, current, detail=detail)
+                next_probe = time.monotonic() + 3
             time.sleep(1)
     except KeyboardInterrupt:
         pass
     finally:
         if started:
+            emit("launcher", "stopping")
             print("\n停止")
         for service in reversed(started):
             stop(service)
-            service.log.close()
+            if service.log:
+                service.log.close()
+            if observed.get(service.name) != "failed":
+                emit(service.name, "stopped")
             print(f"  · {service.name}")
         if status:
             status.stop()
+        if rabbitmq_files:
+            rabbitmq_files.cleanup()
 
 
 if __name__ == "__main__":

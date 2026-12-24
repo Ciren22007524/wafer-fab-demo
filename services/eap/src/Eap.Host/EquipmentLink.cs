@@ -9,6 +9,7 @@ namespace Eap.Host;
 
 public sealed record EapOptions
 {
+    public string EquipmentId { get; init; } = EquipmentInfo.EquipmentId;
     public string EquipmentHost { get; init; } = "127.0.0.1";
     public int EquipmentPort { get; init; } = EquipmentInfo.HsmsPort;
     public ushort DeviceId { get; init; } = EquipmentInfo.DeviceId;
@@ -25,8 +26,8 @@ public sealed record EapOptions
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
     /// <summary>T3：等待回覆的逾時。</summary>
     public TimeSpan T3 { get; init; } = TimeSpan.FromSeconds(5);
-    /// <summary>MQTT broker，格式 host:port；未設定時事件只寫進日誌。</summary>
-    public string? Mqtt { get; init; }
+    /// <summary>RabbitMQ 的 AMQP URL（例如 amqp://eap:…@127.0.0.1:5672/%2Ffab）；有設定就同時發布到 RabbitMQ。</summary>
+    public string? Amqp { get; init; }
     /// <summary>指令 HTTP 監聽位址；預設只綁本機（8083 為 SSO 測試頁，故使用 8085）。</summary>
     public string CommandUrl { get; init; } = "http://127.0.0.1:8085";
     /// <summary>晶圓圖 JSON 輸出資料夾（給 defect-inspection）；null 表示不寫檔。</summary>
@@ -51,7 +52,8 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
 {
     private readonly IEventSink events = sink ?? new LogEventSink(log);
     private readonly EventSequencer sequence = sequencer ?? new EventSequencer();
-    private EventTranslator Translator => new(EquipmentInfo.EquipmentId, sequence);
+    public string EquipmentId => options.EquipmentId;
+    private EventTranslator Translator => new(EquipmentId, sequence);
     private readonly Lock gate = new();
     private SecsGem? current;
     private TaskCompletionSource<EquipmentStatus> online = NewOnline();
@@ -175,11 +177,11 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
             }
             log.Event("eap.online", new()
             {
-                ["equipmentId"] = EquipmentInfo.EquipmentId, ["controlState"] = status.ControlState.ToString(),
+                ["equipmentId"] = EquipmentId, ["controlState"] = status.ControlState.ToString(),
                 ["processState"] = status.ProcessState.ToString(), ["ppid"] = status.CurrentPpid,
                 ["chuckTemperature"] = status.ChuckTemperature, ["lotId"] = status.LotId, ["onlineCount"] = OnlineCount,
             });
-            sequence.Publish(events, () => sequence.Next(EquipmentInfo.EquipmentId, EventKind.Connection, DateTimeOffset.UtcNow) with
+            sequence.Publish(events, () => sequence.Next(EquipmentId, EventKind.Connection, DateTimeOffset.UtcNow) with
             {
                 Connected = true, LotId = status.LotId, Ppid = status.CurrentPpid,
                 ProcessState = status.ProcessState.ToString().ToUpperInvariant(),
@@ -206,7 +208,7 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
             await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             log.Event("eap.offline", new() { ["reachedOnline"] = reached });
             if (reached)
-                sequence.Publish(events, () => sequence.Next(EquipmentInfo.EquipmentId, EventKind.Connection, DateTimeOffset.UtcNow) with { Connected = false });
+                sequence.Publish(events, () => sequence.Next(EquipmentId, EventKind.Connection, DateTimeOffset.UtcNow) with { Connected = false });
         }
         return reached;
     }
@@ -280,7 +282,7 @@ public sealed class EquipmentLink(EapOptions options, SecsLog log, IEventSink? s
             {
                 using var reply = await SendAsync(new SecsMessage(1, 1, true) { Name = "AreYouThere" }, cancellation);
                 failures = 0;
-                sequence.Publish(events, () => sequence.Next(EquipmentInfo.EquipmentId, EventKind.Heartbeat, DateTimeOffset.UtcNow));
+                sequence.Publish(events, () => sequence.Next(EquipmentId, EventKind.Heartbeat, DateTimeOffset.UtcNow));
             }
             catch (SecsException) when (++failures < options.HeartbeatFailureLimit)
             {

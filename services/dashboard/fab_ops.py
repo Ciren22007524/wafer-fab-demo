@@ -6,6 +6,7 @@ EAP 比對 FOUP 和批次 → MES track-in。下一站時先把上一站的 FOUP
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 FAULTS = {
@@ -72,18 +73,18 @@ class FabClient:
             return None
 
     def health(self):
-        """HTTP 服務的狀態；FDC、良率監控沒有 HTTP，看 MQTT 上的上線狀態。"""
+        """HTTP 服務的狀態；FDC、良率監控沒有 HTTP，看 RabbitMQ 心跳 上的上線狀態。"""
         equipment = self.probe(f"{self.equipment}/state")
         eap = self.probe(f"{self.eap}/health")
         mes = self.probe(f"{self.mes}/health")
         r2r = self.probe(f"{self.r2r}/health")
         dispatch = self.probe(f"{self.dispatch}/health")
         return {
-            "dispatch": bool(dispatch and dispatch.get("mqtt")),
+            "dispatch": bool(dispatch and dispatch.get("amqp")),
             "equipment": equipment is not None,
             "eap": bool(eap and eap.get("online")),
             "mes": mes is not None,
-            "r2r": bool(r2r and r2r.get("mqtt")),
+            "r2r": bool(r2r and r2r.get("amqp")),
         }
 
     # ---------- 查詢 ----------
@@ -99,6 +100,10 @@ class FabClient:
 
     def history(self, lot_id):
         return self.mes_call("GET", f"lots/{lot_id}/history")
+
+    def maintenance_history(self, **filters):
+        query = urllib.parse.urlencode({name: value for name, value in filters.items() if value is not None})
+        return self.mes_call("GET", "maintenance/records" + (f"?{query}" if query else ""))
 
     def outbox(self, status=None):
         return self.mes_call("GET", "outbox" + (f"?status={status}" if status else ""))
@@ -127,14 +132,19 @@ class FabClient:
     def dispatch_queue(self):
         return self.dispatch_call("GET", "queue")
 
-    def dispatch_decisions(self):
-        return self.dispatch_call("GET", "decisions")
+    def dispatch_decisions(self, lot_id=None):
+        query = f"?{urllib.parse.urlencode({'lotId': lot_id})}" if lot_id is not None else ""
+        return self.dispatch_call("GET", f"decisions{query}")
 
     def configure_dispatch(self, **config):
         return self.dispatch_call("POST", "config", {k: v for k, v in config.items() if v is not None})
 
     def release(self, lot_id, hold_id, comment, released_by="engineer.dashboard"):
         return self.mes_call("POST", f"lots/{lot_id}/holds/{hold_id}/release", {"releasedBy": released_by, "comment": comment})
+
+    def retain_hold(self, lot_id, hold_id, reviewed_by, comment, request_id):
+        return self.mes_call("POST", f"lots/{lot_id}/holds/{hold_id}/retain",
+                             {"reviewedBy": reviewed_by, "comment": comment, "requestId": request_id})
 
     def wait(self, what, condition, seconds=30, interval=0.4):
         deadline = self._clock() + seconds
@@ -143,7 +153,7 @@ class FabClient:
                 raise FabError(f"等不到：{what}")
             self._sleep(interval)
 
-    def run_lot(self, lot_id, carrier_id=None, progress=print, priority=3, due_at=None):
+    def run_lot(self, lot_id, carrier_id=None, progress=print, priority=3, due_at=None, equipment_id=None):
         """建立批次（如果還沒有）→ 放上 FOUP → track-in。批次是 WAITING 才能開工（也就是下一站）。"""
         try:
             lot = self.lot(lot_id)
@@ -162,6 +172,9 @@ class FabClient:
         self.wait("MES 把批次登記給 EAP", lambda: not self.outbox("PENDING"))
 
         state = self.equipment_state()
+        target = equipment_id or state.get("equipmentId")
+        if target and target not in lot.get("eligibleEquipmentIds", [target]):
+            raise FabError(f"{target} 目前不能加工 {lot_id}")
         if state["processState"] not in ("IDLE",):
             raise FabError(f"機台 {state['processState']}，等目前的批次做完再開工")
         carrier = state["loadPort"]["carrier"]
@@ -176,6 +189,7 @@ class FabClient:
         self.wait("EAP 比對 FOUP 和批次", lambda: ((self.equipment_state()["loadPort"]["carrier"] or {})
                                                    .get("slotMapStatus") == "VERIFICATION_OK"))
         progress("EAP 比對 FOUP ID 與 slot map：通過")
-        lot = self.mes_call("POST", f"lots/{lot_id}/track-in")
+        query = "?" + urllib.parse.urlencode({"equipmentId": equipment_id}) if equipment_id else ""
+        lot = self.mes_call("POST", f"lots/{lot_id}/track-in{query}")
         progress(f"track-in {lot['operation']}（{lot['ppid']}）")
         return lot

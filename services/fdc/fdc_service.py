@@ -1,13 +1,4 @@
-"""FDC 服務：訂閱 EAP 的機台事件，用 SPC 管制圖判斷 chamber 量測值，異常時發布 FDC 事件。
-
-    poetry run python services/fdc/fdc_service.py --broker localhost:1883
-
-- 訂閱 fab/+/+/events（QoS 1），用固定的 client id 與 clean_session=False：
-  FDC 停機期間 broker 會替它保留 QoS 1 的事件，重新連線後補收。
-- 發布到 fab/{area}/{equipmentId}/fdc（QoS 1），格式見 contracts/fdc-events.md。
-- 自己的在線狀態發布在 fab/fdc/status（retained，異常斷線時由 Last Will 代發 OFFLINE）。
-- 加 --log 時每筆 FDC 事件另外附加到 JSONL 檔。
-"""
+"""即時服務：從 RabbitMQ 的 fdc.eap-events 收機台事件，結果發到 fab.events，批次訊號發到 mes.requests。"""
 import argparse
 import json
 import signal
@@ -15,64 +6,31 @@ import sys
 import threading
 from pathlib import Path
 
-import paho.mqtt.client as mqtt
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
+import fabbus  # noqa: E402
+from engine import FdcEngine  # noqa: E402
 
-from engine import FdcEngine, utc_now
-
-EVENTS_TOPIC = "fab/+/+/events"
-STATUS_TOPIC = "fab/fdc/status"
-CLIENT_ID = "fdc-service"
-
-
-def fdc_topic(events_topic):
-    """fab/etch/ETCH-DEMO-01/events → fab/etch/ETCH-DEMO-01/fdc"""
-    parts = events_topic.split("/")
-    if len(parts) != 4 or parts[0] != "fab" or parts[3] != "events":
-        return None
-    return "/".join(parts[:3] + ["fdc"])
 
 
 class FdcService:
-    def __init__(self, host, port, engine, log_file=None, client_id=CLIENT_ID, echo=print):
+    def __init__(self, amqp, engine, log_file=None, echo=print):
         self.engine = engine
         self.log_file = Path(log_file) if log_file else None
         self.echo = echo
-        self.subscribed = threading.Event()
         self.published = 0
-        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=False)
-        self.client.will_set(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)
-        self.client.on_connect = self._on_connect
-        self.client.on_message = self._on_message
-        self.client.reconnect_delay_set(min_delay=1, max_delay=30)
-        self.host, self.port = host, port
+        self.bus = fabbus.ServiceBus(amqp, "fdc", on_event=self.process, log=echo)
         if self.log_file:
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
 
-    @staticmethod
-    def _status(state):
-        return json.dumps({"state": state, "service": "fdc", "at": utc_now()})
-
-    def _on_connect(self, client, userdata, flags, reason_code, properties):
-        if reason_code.is_failure:
-            self.echo(f"無法連上 broker：{reason_code}")
-            return
-        client.publish(STATUS_TOPIC, self._status("ONLINE"), qos=1, retain=True)
-        client.subscribe(EVENTS_TOPIC, qos=1)
-        self.echo(f"已連上 broker，訂閱 {EVENTS_TOPIC}")
-        self.subscribed.set()
-
-    def _on_message(self, client, userdata, message):
-        target = fdc_topic(message.topic)
-        try:
-            event = json.loads(message.payload)
-        except (ValueError, UnicodeDecodeError):
-            self.echo(f"略過無法解析的訊息：{message.topic}")
-            return
-        if target is None or not isinstance(event, dict):
+    def process(self, area, event):
+        if not isinstance(event, dict):
             return
         for out in self.engine.handle(event):
             payload = json.dumps(out, ensure_ascii=False)
-            client.publish(target, payload, qos=1)
+            self.bus.publish(area, out["equipmentId"], out, message_id=out["fdcEventId"], kind=out["kind"])
+            signal = lot_signal_for(out)
+            if signal:
+                self.bus.send_lot_signal(signal)
             self.published += 1
             if self.log_file:
                 with self.log_file.open("a", encoding="utf-8") as f:
@@ -80,14 +38,37 @@ class FdcService:
             self.echo(describe(out))
 
     def start(self):
-        self.client.connect_async(self.host, self.port, keepalive=30)
-        self.client.loop_start()
+        self.bus.start()
 
     def stop(self):
-        info = self.client.publish(STATUS_TOPIC, self._status("OFFLINE"), qos=1, retain=True)
-        info.wait_for_publish(timeout=5)
-        self.client.disconnect()
-        self.client.loop_stop()
+        self.bus.stop()
+
+
+HOLD_REASON = "FDC_OOC"
+
+
+def summarize(out):
+    """給 MES hold 註解與履歷的一行，例如「PM1 chamberPressure 45 mTorr BEYOND_3_SIGMA (30.1–30.7)」。"""
+    parts = [out[name] for name in ("chamber", "parameter") if isinstance(out.get(name), str)]
+    if isinstance(out.get("value"), (int, float)):
+        parts.append(fabbus.number(out["value"]) + (f" {out['unit']}" if out.get("unit") else ""))
+    rules = [r["rule"] for r in out.get("rules") or [] if isinstance(r, dict) and isinstance(r.get("rule"), str)]
+    if out.get("rules") is not None:
+        parts.append(",".join(rules))
+    limits = out.get("limits") or {}
+    if "lcl" in limits and "ucl" in limits:
+        parts.append(f"({fabbus.number(limits['lcl'])}–{fabbus.number(limits['ucl'])})")
+    return " ".join(parts)
+
+
+def lot_signal_for(out):
+    """每筆有批號的 FDC 事件都通知 MES：帶 HOLD_LOT 的要求 hold（FDC_OOC），其他只記履歷。"""
+    if not out.get("lotId"):
+        return None
+    return fabbus.lot_signal("FDC", kind=out["kind"], action="HOLD_LOT" if out.get("action") == "HOLD_LOT" else "RECORD",
+                             reason_code=HOLD_REASON, lot_id=out["lotId"], wafer_id=out.get("waferId"),
+                             equipment_id=out.get("equipmentId"), chamber=out.get("chamber"), summary=summarize(out),
+                             source_event_id=out["fdcEventId"], at=out.get("detectedAt"))
 
 
 def describe(out):
@@ -99,17 +80,18 @@ def describe(out):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="FDC：SPC 管制圖判斷 EAP 的量測事件")
-    parser.add_argument("--broker", default="localhost:1883", help="MQTT broker，host:port")
     parser.add_argument("--baseline", type=int, default=30,
                         help="每個管制圖用前幾筆量測算界限（Phase I）；越少越快開始監控，但界限估得越不準、誤報越多")
     parser.add_argument("--min-sigma", type=float, default=0.01, help="σ 的下限，避免界限過窄")
     parser.add_argument("--log", help="FDC 事件另外附加到這個 JSONL 檔")
+    parser.add_argument("--amqp", required=True, help="RabbitMQ 的 AMQP URL：機台事件改從 fdc.eap-events 收（例如 amqp://fdc:…@127.0.0.1:5672/%%2Ffab）")
     args = parser.parse_args(argv)
-    host, _, port = args.broker.rpartition(":")
-    service = FdcService(host or "localhost", int(port), FdcEngine(args.baseline, args.min_sigma), args.log)
+    service = FdcService(args.amqp, FdcEngine(args.baseline, args.min_sigma), args.log)
 
     done = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: done.set())
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, lambda *_: done.set())
     service.start()
     try:
         # Windows 上沒有逾時的 wait 收不到 Ctrl+C，所以分段等
