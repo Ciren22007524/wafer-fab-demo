@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 # 蝕刻站展示與整廠版（不含 CNN）需要的套件；不需要 PyTorch
 pandas>=3.1.2,<4
 numpy>=2.5.5,<3
