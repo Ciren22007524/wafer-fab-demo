@@ -7,6 +7,8 @@ EAP 用 SECS/GEM 控制機台、收集訊號，FDC 判斷每一片是否異常�
 
 ![第 8 批第 8 片多點了一次火，FDC 讓機台暫停](docs/images/etch-dashboard.png)
 
+> 想先認識製程流程，可以玩 [`game/`](game/README.md)：自己排製程順序、蓋產線的網頁小遊戲，直接打開 `game/index.html`。
+
 ## 流程
 
 ```mermaid

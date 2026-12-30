@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>古窯晶圓廠</title>
+<meta name="claude:search" content="A Chinese-language factory-building game for learning the semiconductor process. The player picks process steps one by one and watches a wafer cross-section change, then lays conveyor belts and places dedicated machines to mass-produce it. Two levels: trench isolation and gate. Blue-and-white porcelain look, similar in genre to automation and fab tycoon games.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@900&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>古窯晶圓廠</h1>
+  <nav>
+    <button id="tab-trial" type="button">試做</button>
+    <button id="tab-fab" type="button">量產</button>
+  </nav>
+  <p id="stats"></p>
+  <button id="help" type="button">說明</button>
+</header>
+
+<main id="trial">
+  <div class="scene">
+    <svg id="town" viewBox="0 0 900 170" preserveAspectRatio="xMidYMax slice" aria-hidden="true"></svg>
+    <div class="say"><b id="who">窯主</b><p id="speech" aria-live="polite"></p></div>
+  </div>
+  <div class="cols">
+    <section>
+      <div class="head"><h2 id="trial-title"></h2><p id="trial-goal"></p></div>
+      <div id="wafer" class="wafer"></div>
+      <div id="act"></div>
+      <div id="cards"></div>
+    </section>
+    <aside>
+      <h3>製程流程</h3>
+      <ol id="steps"></ol>
+      <p class="fine">剖面是示意圖，不照比例。流程是教科書上的簡化版：省略了襯墊氧化、退火和各站量測。</p>
+    </aside>
+  </div>
+</main>
+
+<main id="fab" hidden>
+  <div class="cols">
+    <section>
+      <div class="bar">
+        <span class="seg" id="speeds"></span>
+        <label for="wip">在製品上限 <input id="wip" type="range" min="1" max="40"><output id="wipv"></output></label>
+        <span id="kpi"></span>
+      </div>
+      <div class="scroll" id="mapbox"><canvas id="map" tabindex="0" aria-label="工廠地圖。方向鍵移動游標，Enter 執行目前的工具。"></canvas></div>
+      <p id="toast" role="status"></p>
+      <div id="tools"></div>
+    </section>
+    <aside>
+      <div id="goal"></div>
+      <div id="info"></div>
+      <h3>每一步的在製品</h3>
+      <ol id="flow"></ol>
+    </aside>
+  </div>
+</main>
+
+<dialog id="dlg"><div id="dlg-body"></div></dialog>
+
+<script src="process.js"></script>
+<script src="factory.js"></script>
+<script src="draw.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>
